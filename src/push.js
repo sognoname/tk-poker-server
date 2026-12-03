@@ -11,7 +11,13 @@ function loadAccount() {
   if (!raw) return null;
   try {
     const txt = raw.trim().startsWith('{') ? raw : Buffer.from(raw, 'base64').toString('utf8');
-    const a = JSON.parse(txt);
+    let a;
+    try { a = JSON.parse(txt); } catch (_) {
+      // pasted through a web form the private key often gets real line breaks, which strict JSON rejects – pick the fields out
+      const f = (k) => (txt.match(new RegExp('"' + k + '"\\s*:\\s*"([^"]+)"')) || [])[1];
+      const key = (txt.match(/-----BEGIN PRIVATE KEY-----[\s\S]*?-----END PRIVATE KEY-----/) || [])[0];
+      a = { project_id: f('project_id'), client_email: f('client_email'), private_key: key ? key.replace(/\\n/g, '\n') + '\n' : null };
+    }
     if (!a.client_email || !a.private_key || !a.project_id) throw new Error('brak pól client_email / private_key / project_id');
     return a;
   } catch (e) {
