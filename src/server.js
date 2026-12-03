@@ -197,7 +197,30 @@ function handle(ws, msg) {
 
 // ------------------------------------------------------------------ accounts
 const ACCOUNT_MSGS = new Set(['register', 'login', 'auth', 'logout', 'profile', 'setAvatar', 'topUp', 'leaderboard',
-  'debts', 'debtPaid', 'debtConfirm', 'botBuyIn', 'botCashOut', 'botHand']);
+  'debts', 'debtPaid', 'debtConfirm', 'botBuyIn', 'botCashOut', 'botHand',
+  'friends', 'friendAdd', 'friendAccept', 'friendRemove', 'invite']);
+
+// ------------------------------------------------------------------ presence (who is online, who sits where)
+const online = new Map(); // accountId → Set<ws>
+function setAccount(ws, id) {
+  if (ws.accountId && online.has(ws.accountId)) { online.get(ws.accountId).delete(ws); if (!online.get(ws.accountId).size) online.delete(ws.accountId); }
+  ws.accountId = id;
+  if (id) { if (!online.has(id)) online.set(id, new Set()); online.get(id).add(ws); }
+}
+function roomOf(accountId) {
+  for (const t of rooms.values()) if (t.players().some((p) => p.accountId === accountId && !p.leaving)) return t;
+  return null;
+}
+function presence(accountId) {
+  const t = roomOf(accountId);
+  return { online: online.has(accountId), room: t ? t.id : null };
+}
+function pushTo(accountId, msg) { for (const s of online.get(accountId) || []) send(s, msg); }
+async function pushFriends(accountId) {
+  if (!online.has(accountId)) return;
+  const f = await accounts.friends(accountId, presence);
+  pushTo(accountId, { t: 'friends', ...f });
+}
 
 async function sendProfile(ws) {
   if (!ws.accountId) return;
@@ -213,11 +236,11 @@ async function handleAccount(ws, msg) {
       const r = msg.t === 'register' ? await accounts.register(msg.nick, msg.password, msg.avatar)
         : msg.t === 'login' ? await accounts.login(msg.nick, msg.password) : await accounts.resume(msg.token);
       if (r.error) return send(ws, { t: 'authError', msg: r.error, kind: msg.t });
-      ws.accountId = r.player.id; ws.nick = r.player.nick;
+      setAccount(ws, r.player.id); ws.nick = r.player.nick;
       send(ws, { t: 'authOk', token: r.token });
       return sendProfile(ws);
     }
-    case 'logout': ws.accountId = null; return send(ws, { t: 'loggedOut' });
+    case 'logout': setAccount(ws, null); return send(ws, { t: 'loggedOut' });
   }
   if (!ws.accountId) return send(ws, { t: 'authError', msg: 'Zaloguj się.', kind: 'auth' });
   const id = ws.accountId;
@@ -250,6 +273,46 @@ async function handleAccount(ws, msg) {
       const bought = clampInt(msg.bought, 0, 100_000_000, 0);
       await accounts.give(id, amount, bought);
       return sendProfile(ws);
+    }
+    case 'friends': return send(ws, { t: 'friends', ...(await accounts.friends(id, presence)) });
+    case 'friendAdd': {
+      const r = await accounts.addFriend(id, msg.nick);
+      if (r.error) return send(ws, { t: 'error', msg: r.error });
+      send(ws, { t: 'toast', msg: r.accepted ? `${r.other.nick} jest teraz Twoim znajomym 🤝` : `Wysłano zaproszenie do ${r.other.nick}` });
+      if (!r.accepted) pushTo(r.other.id, { t: 'toast', msg: `${ws.nick} chce dodać Cię do znajomych – zajrzyj do Znajomych` });
+      await pushFriends(r.other.id);
+      return pushFriends(id);
+    }
+    case 'friendAccept': {
+      const r = await accounts.acceptFriend(id, String(msg.id));
+      if (r.error) return send(ws, { t: 'error', msg: r.error });
+      pushTo(r.otherId, { t: 'toast', msg: `${ws.nick} przyjął Twoje zaproszenie do znajomych 🤝` });
+      await pushFriends(r.otherId);
+      return pushFriends(id);
+    }
+    case 'friendRemove': {
+      const other = String(msg.id);
+      await accounts.removeFriend(id, other);
+      await pushFriends(other);
+      return pushFriends(id);
+    }
+    // invite a friend to the table I'm sitting at
+    case 'invite': {
+      const friendId = String(msg.id);
+      const t = roomOf(id);
+      if (!t) return send(ws, { t: 'error', msg: 'Najpierw usiądź przy stole – zaprosisz znajomych do niego.' });
+      if (!(await accounts.areFriends(id, friendId))) return send(ws, { t: 'error', msg: 'Możesz zapraszać tylko znajomych.' });
+      if (!online.has(friendId)) return send(ws, { t: 'error', msg: 'Ten znajomy nie ma teraz otwartej gry.' });
+      if (t.players().some((p) => p.accountId === friendId)) return send(ws, { t: 'toast', msg: 'Ten znajomy już siedzi przy Twoim stole.' });
+      if (t.tour && t.started) return send(ws, { t: 'error', msg: 'Turniej już trwa – nowi gracze nie mogą dołączyć.' });
+      const free = 6 - t.players().length;
+      if (free <= 0) return send(ws, { t: 'error', msg: 'Przy stole nie ma wolnego miejsca.' });
+      pushTo(friendId, {
+        t: 'invite', fromId: id, from: ws.nick, room: t.id,
+        item: t.tour ? t.tour.item : null, started: !!(t.tour && t.started),
+        sb: t.settings.smallBlind, bb: t.settings.bigBlind, players: t.players().length,
+      });
+      return send(ws, { t: 'toast', msg: 'Zaproszenie wysłane ✉️' });
     }
     case 'botHand': {
       await accounts.recordHand([{ id, won: !!msg.won, involved: !!msg.involved, pot: clampInt(msg.pot, 0, 1e9, 0), ratingWeight: 0.25 }]);
@@ -306,6 +369,7 @@ wss.on('connection', (ws) => {
     });
   });
   ws.on('close', () => {
+    setAccount(ws, null);
     const ctx = sockets.get(ws);
     sockets.delete(ws);
     if (!ctx) return;

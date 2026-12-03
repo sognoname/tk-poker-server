@@ -16,7 +16,7 @@ const PLAYER_DEFAULTS = {
 
 // ------------------------------------------------------------------ JSON file store
 function fileStore(file) {
-  let db = { players: [], sessions: [], debts: [], tournaments: [] };
+  let db = { players: [], sessions: [], debts: [], tournaments: [], friends: [] };
   try { db = Object.assign(db, JSON.parse(fs.readFileSync(file, 'utf8'))); } catch (_) { /* fresh */ }
   let timer = null;
   const save = () => {
@@ -63,6 +63,13 @@ function fileStore(file) {
       return out;
     },
     async addTournament(row) { const t = Object.assign({ id: crypto.randomUUID(), created_at: new Date().toISOString() }, row); db.tournaments.push(t); save(); return clone(t); },
+    async friendLinks(playerId) { return clone(db.friends.filter((f) => f.from_id === playerId || f.to_id === playerId)); },
+    async addFriendLink(row) {
+      const f = Object.assign({ id: crypto.randomUUID(), status: 'pending', created_at: new Date().toISOString() }, row);
+      db.friends.push(f); save(); return clone(f);
+    },
+    async updateFriendLink(id, patch) { const f = db.friends.find((x) => x.id === id); if (!f) return null; Object.assign(f, patch); save(); return clone(f); },
+    async deleteFriendLink(id) { db.friends = db.friends.filter((f) => f.id !== id); save(); },
     flush() { clearTimeout(timer); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(db)); },
   };
 }
@@ -70,7 +77,9 @@ function fileStore(file) {
 // ------------------------------------------------------------------ Supabase (PostgREST)
 function supabaseStore(url, key, fetchImpl = fetch) {
   const base = url.replace(/\/$/, '') + '/rest/v1/';
-  const headers = { apikey: key, Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', Prefer: 'return=representation' };
+  // legacy service_role key is a JWT and goes in both headers; a new secret key (sb_secret_…) only in apikey
+  const headers = { apikey: key, 'Content-Type': 'application/json', Prefer: 'return=representation' };
+  if (key.startsWith('eyJ')) headers.Authorization = `Bearer ${key}`;
   async function req(method, table, query = '', body) {
     const res = await fetchImpl(base + table + (query ? '?' + query : ''), { method, headers, body: body ? JSON.stringify(body) : undefined });
     if (!res.ok) throw new Error(`Supabase ${method} ${table}: ${res.status} ${await res.text()}`);
@@ -108,6 +117,10 @@ function supabaseStore(url, key, fetchImpl = fetch) {
       return out;
     },
     async addTournament(row) { return one(await req('POST', 'tournaments', '', row)); },
+    async friendLinks(playerId) { const id = enc(playerId); return req('GET', 'friends', `or=(from_id.eq.${id},to_id.eq.${id})&limit=500`); },
+    async addFriendLink(row) { return one(await req('POST', 'friends', '', Object.assign({ status: 'pending' }, row))); },
+    async updateFriendLink(id, patch) { return one(await req('PATCH', 'friends', `id=eq.${enc(id)}`, patch)); },
+    async deleteFriendLink(id) { await req('DELETE', 'friends', `id=eq.${enc(id)}`); },
     flush() {},
   };
 }

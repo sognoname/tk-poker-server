@@ -210,6 +210,58 @@ class Accounts {
     };
   }
 
+  // ------------------------------------------------------------ friends
+  /** presence(id) → { online, room } is supplied by the server (who is connected / seated where). */
+  async friends(id, presence) {
+    const links = await this.store.friendLinks(id);
+    const other = (l) => (l.from_id === id ? l.to_id : l.from_id);
+    const people = Object.fromEntries((await this.store.players([...new Set(links.map(other))])).map((p) => [p.id, p]));
+    const view = (l) => {
+      const p = people[other(l)];
+      if (!p) return null;
+      const pr = presence(p.id);
+      return { linkId: l.id, id: p.id, nick: p.nick, avatar: p.avatar, level: levelFor(p.rating), online: pr.online, room: pr.room };
+    };
+    const byNick = (a, b) => (b.online - a.online) || a.nick.localeCompare(b.nick, 'pl');
+    return {
+      friends: links.filter((l) => l.status === 'accepted').map(view).filter(Boolean).sort(byNick),
+      incoming: links.filter((l) => l.status === 'pending' && l.to_id === id).map(view).filter(Boolean),
+      outgoing: links.filter((l) => l.status === 'pending' && l.from_id === id).map(view).filter(Boolean),
+    };
+  }
+
+  /** Sends a request; if that player already asked us, it is accepted at once. */
+  async addFriend(id, nick) {
+    const p = await this.store.playerByNick(String(nick || '').trim());
+    if (!p) return { error: 'Nie ma gracza o takim nicku.' };
+    if (p.id === id) return { error: 'Nie możesz dodać samego siebie 😉' };
+    const links = await this.store.friendLinks(id);
+    const l = links.find((x) => x.from_id === p.id || x.to_id === p.id);
+    if (l && l.status === 'accepted') return { error: `${p.nick} już jest na Twojej liście znajomych.` };
+    if (l && l.from_id === id) return { error: `Zaproszenie do ${p.nick} już czeka na akceptację.` };
+    if (l) { await this.store.updateFriendLink(l.id, { status: 'accepted' }); return { ok: true, accepted: true, other: p }; }
+    await this.store.addFriendLink({ from_id: id, to_id: p.id, status: 'pending' });
+    return { ok: true, accepted: false, other: p };
+  }
+
+  async acceptFriend(id, linkId) {
+    const l = (await this.store.friendLinks(id)).find((x) => x.id === linkId);
+    if (!l || l.to_id !== id) return { error: 'Nie ma takiego zaproszenia.' };
+    await this.store.updateFriendLink(l.id, { status: 'accepted' });
+    return { ok: true, otherId: l.from_id };
+  }
+
+  /** Removes a friend, cancels our request or declines theirs. */
+  async removeFriend(id, otherId) {
+    const l = (await this.store.friendLinks(id)).find((x) => x.from_id === otherId || x.to_id === otherId);
+    if (l) await this.store.deleteFriendLink(l.id);
+    return { ok: true };
+  }
+
+  async areFriends(a, b) {
+    return (await this.store.friendLinks(a)).some((l) => l.status === 'accepted' && (l.from_id === b || l.to_id === b));
+  }
+
   /** Debtor says "oddane"; it is crossed out only after the creditor (or, for team debts, anyone else) confirms. */
   async markPaid(id, debtId) {
     const d = await this.store.debt(debtId);
