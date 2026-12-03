@@ -1,0 +1,376 @@
+'use strict';
+const http = require('http');
+const crypto = require('crypto');
+const { WebSocketServer } = require('ws');
+const { Table } = require('./table');
+const { createStore } = require('./store');
+const { Accounts, levelFor } = require('./accounts');
+
+const store = createStore();
+const accounts = new Accounts(store);
+console.log(`Baza danych: ${store.kind === 'supabase' ? 'Supabase' : 'plik ' + (process.env.DB_FILE || 'data/db.json')}`);
+accounts.refundInPlay().then((n) => { if (n) console.log(`Zwrócono środki ${n} graczom po poprzednim wyłączeniu serwera.`); })
+  .catch((e) => console.error('refundInPlay', e.message));
+
+const PORT = Number(process.env.PORT) || 8080;
+const rooms = new Map();          // code -> Table
+const sockets = new Map();        // ws -> { table, playerId }
+
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function newCode() {
+  let c;
+  do { c = Array.from({ length: 5 }, () => CODE_CHARS[crypto.randomInt(CODE_CHARS.length)]).join(''); }
+  while (rooms.has(c));
+  return c;
+}
+
+function send(ws, obj) { if (ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+
+function clientsOf(table) {
+  const out = [];
+  for (const [ws, s] of sockets) if (s.table === table) out.push([ws, s]);
+  return out;
+}
+
+// batch state pushes per tick
+const dirty = new Set();
+function pushState(table) {
+  if (dirty.has(table)) return;
+  dirty.add(table);
+  setImmediate(() => {
+    dirty.delete(table);
+    for (const [ws, s] of clientsOf(table)) send(ws, table.view(s.playerId));
+  });
+}
+function pushEvent(table, evt) {
+  for (const [ws] of clientsOf(table)) send(ws, { t: 'event', ...evt });
+}
+
+function clampInt(v, min, max, def) {
+  const n = Math.floor(Number(v));
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : def;
+}
+
+function createTable(settings) {
+  const bb = clampInt(settings.bigBlind, 2, 100000, 20);
+  const s = {
+    bigBlind: bb,
+    smallBlind: clampInt(settings.smallBlind, 1, bb, Math.floor(bb / 2)),
+    startStack: clampInt(settings.startStack, bb * 10, bb * 1000, bb * 100),
+    turnTime: clampInt(settings.turnTime, 8, 60, 20),
+    timeBank: clampInt(settings.timeBank, 0, 120, 30),
+  };
+  const item = settings.tournament && String(settings.tournament.item || '').trim().slice(0, 40);
+  if (settings.tournament) s.tournament = { item: item || null, handsPerLevel: clampInt(settings.tournament.handsPerLevel, 3, 20, 6) };
+  const code = newCode();
+  const t = new Table(code, s, pushState, pushEvent);
+  t.onHandResult = (table, entries) => {
+    accounts.recordHand(entries.filter((e) => e.id))
+      .then(() => refreshSeats(table))
+      .catch((e) => console.error('recordHand', e.message));
+    // keep "in play" equal to the chips on the table (refunded after a crash)
+    if (!table.tour) for (const p of table.players()) if (p.accountId) store.updatePlayer(p.accountId, { in_play: p.stack }).catch(() => {});
+  };
+  t.onCashOut = (table, p) => {
+    if (p.accountId) accounts.give(p.accountId, p.stack, p.bought, true).catch((e) => console.error('cashOut', e.message));
+  };
+  t.onTournamentEnd = (table, places) => {
+    const host = table.playerById(table.hostId);
+    accounts.recordTournament(places, table.tour.item, host && host.name)
+      .then(() => refreshSeats(table)).catch((e) => console.error('tournament', e.message));
+  };
+  rooms.set(code, t);
+  return t;
+}
+
+/** Re-read level + beers owed for everybody seated (after a hand, top-up, settled debt…). */
+async function refreshSeats(table) {
+  const ids = table.players().map((p) => p.accountId).filter(Boolean);
+  if (!ids.length) return;
+  const rows = await store.players(ids);
+  const beers = await store.openDebtCounts(ids);
+  for (const p of table.players()) {
+    const a = rows.find((x) => x.id === p.accountId);
+    if (a) { p.level = levelFor(a.rating); p.beers = beers[a.id] || 0; }
+  }
+  table.changed();
+}
+async function refreshAccountSeats(accountId) {
+  for (const t of rooms.values()) if (t.players().some((p) => p.accountId === accountId)) await refreshSeats(t);
+}
+
+function attach(ws, table, player) {
+  // only one live socket per player
+  for (const [other, s] of sockets) {
+    if (other !== ws && s.table === table && s.playerId === player.id) {
+      sockets.delete(other);
+      try { other.close(4000, 'replaced'); } catch (_) { /* ignore */ }
+    }
+  }
+  sockets.set(ws, { table, playerId: player.id, chatTimes: [] });
+  table.setConnected(player, true);
+  send(ws, { t: 'joined', room: table.id, seat: player.seat, token: player.token, playerId: player.id });
+  // photo avatars of everybody already at the table
+  for (const p of table.players()) if (p.photo) send(ws, { t: 'photo', id: p.photoId, data: p.photo });
+  send(ws, table.view(player.id));
+}
+
+function handle(ws, msg) {
+  const ctx = sockets.get(ws);
+  const table = ctx && ctx.table;
+  const me = table && table.playerById(ctx.playerId);
+
+  switch (msg.t) {
+    case 'ping': return send(ws, { t: 'pong', ts: msg.ts });
+
+    case 'create':
+    case 'join':
+      if (ctx) return send(ws, { t: 'error', msg: 'Jesteś już przy stole.' });
+      if (!ws.accountId) return send(ws, { t: 'error', msg: 'Zaloguj się, żeby grać ze znajomymi.' });
+      return sitDown(ws, msg).catch((e) => { console.error(e); send(ws, { t: 'error', msg: 'Błąd serwera.' }); });
+
+    case 'rejoin': {
+      const t = rooms.get(String(msg.room || '').toUpperCase());
+      const p = t && t.playerByToken(String(msg.token || ''));
+      if (!p) return send(ws, { t: 'rejoinFailed' });
+      p.leaving = false;
+      return attach(ws, t, p);
+    }
+  }
+
+  if (ACCOUNT_MSGS.has(msg.t)) {
+    return handleAccount(ws, msg).catch((e) => { console.error(e); send(ws, { t: 'error', msg: 'Błąd serwera (konto).' }); });
+  }
+
+  if (!table || !me) return send(ws, { t: 'error', msg: 'Nie siedzisz przy stole.' });
+  let err = null;
+  switch (msg.t) {
+    case 'start': err = table.start(me); break;
+    case 'action': err = table.act(me.seat, String(msg.action), msg.amount); break;
+    case 'preAction': table.setPreAction(me, msg.value); table.changed(); break;
+    case 'rebuy': {
+      if (table.tour) { err = 'W turnieju nie ma dokupień.'; break; }
+      if (!me.accountId) { err = table.rebuy(me); break; }
+      const amount = table.settings.startStack;
+      accounts.take(me.accountId, amount).then((r) => {
+        if (r.error) return send(ws, { t: 'error', msg: r.error });
+        const e = table.rebuy(me);
+        if (e) { accounts.give(me.accountId, amount, amount); send(ws, { t: 'error', msg: e }); } else me.bought += amount;
+      });
+      break;
+    }
+    case 'addBot': err = me.id === table.hostId ? table.addBot() : 'Tylko gospodarz może dodawać boty.'; break;
+    case 'removeBot': err = me.id === table.hostId ? table.removeBot(Number(msg.seat)) : 'Tylko gospodarz może usuwać boty.'; break;
+    case 'sitOut': table.sitOut(me, !!msg.value); break;
+    case 'pause': err = table.requestPause(me); break;
+    case 'pauseVote': err = table.votePause(me, !!msg.yes); break;
+    case 'resume': err = table.resume(me); break;
+    case 'photo': {
+      const data = String(msg.data || '');
+      if (data.length > 40000 || !/^[A-Za-z0-9+/=]+$/.test(data) || !data.startsWith('/9j/')) { err = 'Nieprawidłowe zdjęcie.'; break; }
+      me.photo = data;
+      me.photoId = crypto.createHash('sha1').update(data).digest('hex').slice(0, 12);
+      for (const [w] of clientsOf(table)) send(w, { t: 'photo', id: me.photoId, data });
+      table.changed();
+      break;
+    }
+    case 'leave':
+      sockets.delete(ws);
+      table.removePlayer(me);
+      send(ws, { t: 'left' });
+      break;
+    case 'chat': {
+      const now = Date.now();
+      ctx.chatTimes = ctx.chatTimes.filter((x) => now - x < 10000);
+      if (ctx.chatTimes.length >= 5) { err = 'Zwolnij trochę z czatem.'; break; }
+      ctx.chatTimes.push(now);
+      const text = String(msg.text || '').slice(0, 160).trim();
+      const emote = msg.emote ? String(msg.emote).slice(0, 8) : null;
+      if (!text && !emote) break;
+      pushEvent(table, { e: 'chat', seat: me.seat, name: me.name, text, emote });
+      break;
+    }
+    default: err = 'Nieznana komenda.';
+  }
+  if (err) send(ws, { t: 'error', msg: err });
+}
+
+// ------------------------------------------------------------------ accounts
+const ACCOUNT_MSGS = new Set(['register', 'login', 'auth', 'logout', 'profile', 'setAvatar', 'topUp', 'leaderboard',
+  'debts', 'debtPaid', 'debtConfirm', 'botBuyIn', 'botCashOut', 'botHand']);
+
+async function sendProfile(ws) {
+  if (!ws.accountId) return;
+  const p = await accounts.profile(ws.accountId);
+  if (p) send(ws, { t: 'profile', profile: p });
+}
+
+async function handleAccount(ws, msg) {
+  switch (msg.t) {
+    case 'register':
+    case 'login':
+    case 'auth': {
+      const r = msg.t === 'register' ? await accounts.register(msg.nick, msg.password, msg.avatar)
+        : msg.t === 'login' ? await accounts.login(msg.nick, msg.password) : await accounts.resume(msg.token);
+      if (r.error) return send(ws, { t: 'authError', msg: r.error, kind: msg.t });
+      ws.accountId = r.player.id; ws.nick = r.player.nick;
+      send(ws, { t: 'authOk', token: r.token });
+      return sendProfile(ws);
+    }
+    case 'logout': ws.accountId = null; return send(ws, { t: 'loggedOut' });
+  }
+  if (!ws.accountId) return send(ws, { t: 'authError', msg: 'Zaloguj się.', kind: 'auth' });
+  const id = ws.accountId;
+  switch (msg.t) {
+    case 'profile': return sendProfile(ws);
+    case 'setAvatar': await accounts.setAvatar(id, msg.avatar); return sendProfile(ws);
+    case 'topUp': await accounts.topUp(id); await refreshAccountSeats(id); send(ws, { t: 'toast', msg: '+100 zł! Stawiasz piwo ekipie 🍺' }); return sendProfile(ws);
+    case 'leaderboard': {
+      const kind = ['rating', 'winnings', 'tournaments'].includes(msg.kind) ? msg.kind : 'rating';
+      return send(ws, { t: 'leaderboard', kind, rows: await accounts.leaderboard(kind) });
+    }
+    case 'debts': return send(ws, { t: 'debts', ...(await accounts.debts(id)) });
+    case 'debtPaid':
+    case 'debtConfirm': {
+      const r = msg.t === 'debtPaid' ? await accounts.markPaid(id, String(msg.id)) : await accounts.confirm(id, String(msg.id));
+      if (r.error) send(ws, { t: 'error', msg: r.error });
+      send(ws, { t: 'debts', ...(await accounts.debts(id)) });
+      for (const t of rooms.values()) await refreshSeats(t);
+      return sendProfile(ws);
+    }
+    // games against bots run on the phone; their buy-in / cash-out go through the account balance
+    case 'botBuyIn': {
+      const amount = clampInt(msg.amount, 1, 10_000_000, 0);
+      const r = await accounts.take(id, amount);
+      send(ws, { t: 'botBuyIn', ok: !r.error, msg: r.error || null, amount, req: msg.req });
+      return sendProfile(ws);
+    }
+    case 'botCashOut': {
+      const amount = clampInt(msg.amount, 0, 100_000_000, 0);
+      const bought = clampInt(msg.bought, 0, 100_000_000, 0);
+      await accounts.give(id, amount, bought);
+      return sendProfile(ws);
+    }
+    case 'botHand': {
+      await accounts.recordHand([{ id, won: !!msg.won, involved: !!msg.involved, pot: clampInt(msg.pot, 0, 1e9, 0), ratingWeight: 0.25 }]);
+      return;
+    }
+  }
+}
+
+async function sitDown(ws, msg) {
+  const account = await accounts.profile(ws.accountId);
+  if (!account) return send(ws, { t: 'error', msg: 'Brak konta.' });
+  let t;
+  if (msg.t === 'create') t = createTable(msg.settings || {});
+  else {
+    t = rooms.get(String(msg.room || '').toUpperCase().trim());
+    if (!t) return send(ws, { t: 'error', msg: 'Nie ma stołu o takim kodzie.' });
+  }
+  const cost = t.tour ? 0 : t.settings.startStack;
+  if (cost) {
+    const r = await accounts.take(account.id, cost);
+    if (r.error) { if (msg.t === 'create') rooms.delete(t.id); return send(ws, { t: 'error', msg: r.error }); }
+  }
+  const r = t.addPlayer(account.nick, account.avatar, account);
+  if (r.error) {
+    if (cost) await accounts.give(account.id, cost, cost);
+    if (msg.t === 'create') rooms.delete(t.id);
+    return send(ws, { t: 'error', msg: r.error });
+  }
+  attach(ws, t, r.player);
+  sendProfile(ws);
+}
+
+const server = http.createServer((req, res) => {
+  if (req.url === '/health' || req.url === '/') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, rooms: rooms.size, players: sockets.size }));
+    return;
+  }
+  res.writeHead(404); res.end();
+});
+
+const wss = new WebSocketServer({ server, maxPayload: 64 * 1024 });
+wss.on('connection', (ws) => {
+  ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
+  ws.on('message', (data) => {
+    let msg;
+    try { msg = JSON.parse(String(data)); } catch (_) { return; }
+    if (!msg || typeof msg.t !== 'string') return;
+    // messages of one socket are handled strictly in order (e.g. 'auth' finishes before 'create')
+    ws.chain = (ws.chain || Promise.resolve()).then(() => handle(ws, msg)).catch((e) => {
+      console.error(e);
+      send(ws, { t: 'error', msg: 'Błąd serwera.' });
+    });
+  });
+  ws.on('close', () => {
+    const ctx = sockets.get(ws);
+    sockets.delete(ws);
+    if (!ctx) return;
+    const p = ctx.table.playerById(ctx.playerId);
+    if (p) ctx.table.setConnected(p, false);
+  });
+});
+
+function closeRoom(code, t) {
+  if (!t.tour) for (const p of t.players()) if (p.accountId && t.onCashOut) t.onCashOut(t, p);
+  t.destroy(); rooms.delete(code);
+}
+
+// graceful shutdown (Ctrl+C on the laptop): everybody's chips go back to their accounts
+let closing = false;
+async function shutdown() {
+  if (closing) return; closing = true;
+  console.log('Zamykanie serwera – zwracam środki ze stołów…');
+  for (const [code, t] of rooms) closeRoom(code, t);
+  await new Promise((r) => setTimeout(r, 800));
+  if (store.flush) store.flush();
+  process.exit(0);
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
+
+// heartbeat + cleanup of abandoned rooms
+setInterval(() => {
+  for (const ws of wss.clients) {
+    if (!ws.isAlive) { ws.terminate(); continue; }
+    ws.isAlive = false;
+    try { ws.ping(); } catch (_) { /* ignore */ }
+  }
+  for (const [code, t] of rooms) {
+    const anyone = t.players().some((p) => p.connected && !p.isBot);
+    const humans = t.players().filter((p) => !p.isBot);
+    if (!humans.length) { closeRoom(code, t); continue; }
+    if (!anyone && Date.now() - t.lastActivity > 10 * 60 * 1000) closeRoom(code, t);
+    if (anyone) t.lastActivity = Math.max(t.lastActivity, Date.now() - 1);
+  }
+}, 15000);
+
+server.listen(PORT, () => console.log(`Poker server on :${PORT}`));
+
+// ------------------------------------------------------------------ keep-alive (free Render plan)
+// Render's free plan puts a web service to sleep after 15 min without inbound traffic, and a free Supabase
+// project pauses after a week without database activity. On Render the server pings its own public address
+// every 10 minutes (Render sets RENDER_EXTERNAL_URL itself) and touches the database once a day.
+const KEEPALIVE_URL = process.env.KEEPALIVE_URL || process.env.RENDER_EXTERNAL_URL;
+const KEEPALIVE_MS = Number(process.env.KEEPALIVE_MS) || 10 * 60_000;
+if (KEEPALIVE_URL && process.env.KEEPALIVE !== 'off') {
+  const url = KEEPALIVE_URL.replace(/\/+$/, '') + '/health';
+  console.log(`Keep-alive: ${url} co ${Math.round(KEEPALIVE_MS / 60000)} min`);
+  let lastDb = 0;
+  const tick = async () => {
+    try {
+      const r = await fetch(url, { headers: { 'user-agent': 'tk-poker-keepalive' }, signal: AbortSignal.timeout(20_000) });
+      if (!r.ok) console.warn('keep-alive: HTTP', r.status);
+    } catch (e) { console.warn('keep-alive:', e.message); }
+    if (Date.now() - lastDb > 24 * 3600_000) {
+      lastDb = Date.now();
+      try { await store.top('rating', 1); } catch (e) { console.warn('keep-alive db:', e.message); }
+    }
+  };
+  setInterval(tick, KEEPALIVE_MS).unref();
+  setTimeout(tick, 5_000).unref();
+}
+module.exports = { server, store, accounts };

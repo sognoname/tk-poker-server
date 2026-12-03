@@ -1,0 +1,232 @@
+'use strict';
+/* Accounts, balance, rating/levels, leaderboard, beer top-ups and debts. Amounts are grosze (1 zł = 100). */
+const crypto = require('crypto');
+
+const TOP_UP = 10000;          // 100 zł
+const TOP_UP_ITEM = 'piwo dla ekipy';
+
+// ---------------------------------------------------------------- passwords (scrypt, no native deps)
+function hashPassword(pw) {
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.scryptSync(pw, salt, 32);
+  return `scrypt$${salt.toString('hex')}$${hash.toString('hex')}`;
+}
+function checkPassword(pw, stored) {
+  const [, salt, hash] = String(stored || '').split('$');
+  if (!salt || !hash) return false;
+  const h = crypto.scryptSync(pw, Buffer.from(salt, 'hex'), 32);
+  return crypto.timingSafeEqual(h, Buffer.from(hash, 'hex'));
+}
+
+// ---------------------------------------------------------------- rating → level
+/** Everyone starts at 1000 = level 5; +100 rating = +1 level, losing rating can drop a level. */
+// 950–1049 pkt = poziom 5 (start: 1000), każde kolejne 100 pkt = poziom wyżej/niżej
+const levelFor = (rating) => Math.max(1, Math.floor((rating - 950) / 100) + 5);
+const expected = (me, opp) => 1 / (1 + Math.pow(10, (opp - me) / 400));
+
+/** Rating change for one hand. Winning moves you up clearly, losing only nudges you down. */
+function handDelta(me, oppAvg, won, weight = 1) {
+  const e = expected(me, oppAvg);
+  const d = won ? Math.max(1, Math.round(12 * (1 - e) * weight)) : -Math.max(weight >= 1 ? 1 : 0, Math.round(3 * e * weight));
+  return d;
+}
+/** Tournament placement bonus (place 1 = winner, n players). */
+function placeDelta(place, n) {
+  if (place === 1) return 25 + 5 * (n - 2);
+  if (place === 2) return 10;
+  if (place === 3 && n >= 5) return 3;
+  return -5;
+}
+
+class Accounts {
+  constructor(store) {
+    this.store = store;
+    this.locks = new Map(); // playerId -> promise chain (serialise balance updates)
+  }
+
+  /** Run fn for one player at a time (read-modify-write on the balance). */
+  locked(id, fn) {
+    const prev = this.locks.get(id) || Promise.resolve();
+    const next = prev.then(fn, fn);
+    this.locks.set(id, next.catch(() => {}));
+    return next;
+  }
+
+  // ------------------------------------------------------------ auth
+  validNick(n) { return /^[\p{L}\p{N}_ .-]{3,14}$/u.test(n) && n.trim() === n; }
+
+  async register(nick, password, avatar) {
+    nick = String(nick || '').trim();
+    password = String(password || '');
+    if (!this.validNick(nick)) return { error: 'Nick: 3–14 znaków (litery, cyfry, spacja, _ . -).' };
+    if (password.length < 4) return { error: 'Hasło musi mieć co najmniej 4 znaki.' };
+    if (await this.store.playerByNick(nick)) return { error: 'Ten nick jest już zajęty.' };
+    const p = await this.store.createPlayer({ nick, nick_lower: nick.toLowerCase(), pass_hash: hashPassword(password), avatar: Number(avatar) || 0 });
+    const token = await this.store.createSession(p.id);
+    return { token, player: p };
+  }
+
+  async login(nick, password) {
+    const p = await this.store.playerByNick(String(nick || '').trim());
+    if (!p || !checkPassword(String(password || ''), p.pass_hash)) return { error: 'Zły nick albo hasło.' };
+    const token = await this.store.createSession(p.id);
+    return { token, player: p };
+  }
+
+  async resume(token) {
+    const id = await this.store.sessionPlayer(String(token || ''));
+    if (!id) return { error: 'Sesja wygasła – zaloguj się ponownie.' };
+    const p = await this.store.player(id);
+    return p ? { token, player: p } : { error: 'Konto nie istnieje.' };
+  }
+
+  async profile(id) {
+    const p = await this.store.player(id);
+    if (!p) return null;
+    const debts = await this.store.openDebtCounts([id]);
+    return {
+      id: p.id, nick: p.nick, avatar: p.avatar, balance: p.balance, inPlay: p.in_play, rating: p.rating, level: levelFor(p.rating),
+      handsPlayed: p.hands_played, handsWon: p.hands_won, totalWon: p.total_won, biggestPot: p.biggest_pot,
+      tournamentsPlayed: p.tournaments_played, tournamentsWon: p.tournaments_won, beersOwed: debts[id] || 0,
+    };
+  }
+
+  async setAvatar(id, avatar) { await this.store.updatePlayer(id, { avatar: Number(avatar) || 0 }); }
+
+  // ------------------------------------------------------------ money
+  /** Take money from the balance into play (table buy-in, rebuy, bot game). */
+  take(id, amount) {
+    return this.locked(id, async () => {
+      const p = await this.store.player(id);
+      if (!p) return { error: 'Brak konta.' };
+      if (p.balance < amount) return { error: `Za mało środków na koncie (${(p.balance / 100).toFixed(2).replace('.', ',')} zł). Doładuj konto.` };
+      await this.store.updatePlayer(id, { balance: p.balance - amount, in_play: p.in_play + amount });
+      return { ok: true };
+    });
+  }
+
+  /**
+   * Bring chips back from play to the balance; profit = amount - what was taken.
+   * leftTable: a real table keeps in_play equal to its current stack, so leaving it clears in_play.
+   */
+  give(id, amount, taken, leftTable = false) {
+    return this.locked(id, async () => {
+      const p = await this.store.player(id);
+      if (!p) return;
+      await this.store.updatePlayer(id, {
+        balance: p.balance + amount, in_play: leftTable ? 0 : Math.max(0, p.in_play - taken),
+        total_won: p.total_won + (amount - taken),
+      });
+    });
+  }
+
+  /** On server start: anything left "in play" after a crash goes back to the balance. */
+  async refundInPlay() {
+    const rows = await this.store.playersWithInPlay();
+    for (const p of rows) await this.store.updatePlayer(p.id, { balance: p.balance + p.in_play, in_play: 0 });
+    return rows.length;
+  }
+
+  async topUp(id) {
+    return this.locked(id, async () => {
+      const p = await this.store.player(id);
+      await this.store.updatePlayer(id, { balance: p.balance + TOP_UP });
+      await this.store.addDebt({ debtor_id: id, creditor_id: null, item: TOP_UP_ITEM, reason: 'Doładowanie 100 zł' });
+      return { ok: true };
+    });
+  }
+
+  // ------------------------------------------------------------ hands & rating
+  /**
+   * @param hands [{ id, ratingWeight, won, involved, pot }] – one entry per account dealt into the hand
+   */
+  async recordHand(hands) {
+    const ids = hands.map((h) => h.id).filter(Boolean);
+    if (!ids.length) return;
+    const players = await this.store.players(ids);
+    const rating = Object.fromEntries(players.map((p) => [p.id, p.rating]));
+    for (const h of hands) {
+      if (!h.id || rating[h.id] === undefined) continue;
+      const opp = hands.filter((x) => x !== h).map((x) => (x.id && rating[x.id] !== undefined ? rating[x.id] : 1000));
+      const oppAvg = opp.length ? opp.reduce((a, b) => a + b, 0) / opp.length : 1000;
+      const delta = h.won || h.involved ? handDelta(rating[h.id], oppAvg, h.won, h.ratingWeight) : 0;
+      await this.locked(h.id, async () => {
+        const p = await this.store.player(h.id);
+        await this.store.updatePlayer(h.id, {
+          rating: Math.max(100, p.rating + delta), hands_played: p.hands_played + 1,
+          hands_won: p.hands_won + (h.won ? 1 : 0), biggest_pot: Math.max(p.biggest_pot, h.won ? h.pot : 0),
+        });
+      });
+    }
+  }
+
+  /** Tournament result: places = [{id, name, place}], item = stake ("flaszka"). Every loser owes the winner one item. */
+  async recordTournament(places, item, hostName) {
+    const n = places.length;
+    const winner = places.find((p) => p.place === 1);
+    for (const pl of places) {
+      if (!pl.id) continue;
+      await this.locked(pl.id, async () => {
+        const p = await this.store.player(pl.id);
+        await this.store.updatePlayer(pl.id, {
+          rating: Math.max(100, p.rating + placeDelta(pl.place, n)),
+          tournaments_played: p.tournaments_played + 1, tournaments_won: p.tournaments_won + (pl.place === 1 ? 1 : 0),
+        });
+      });
+      if (item && winner && winner.id && pl.id !== winner.id) {
+        await this.store.addDebt({ debtor_id: pl.id, creditor_id: winner.id, item, reason: `Turniej (${pl.place}. miejsce) – wygrał ${winner.name}` });
+      }
+    }
+    await this.store.addTournament({ item: item || null, host: hostName || null, winner_id: winner ? winner.id : null, places });
+  }
+
+  // ------------------------------------------------------------ leaderboard
+  async leaderboard(kind) {
+    const order = kind === 'winnings' ? 'total_won' : kind === 'tournaments' ? 'tournaments_won' : 'rating';
+    const rows = await this.store.top(order, 50);
+    const debts = await this.store.openDebtCounts(rows.map((r) => r.id));
+    return rows.map((p, i) => ({
+      place: i + 1, id: p.id, nick: p.nick, avatar: p.avatar, rating: p.rating, level: levelFor(p.rating),
+      totalWon: p.total_won, handsWon: p.hands_won, handsPlayed: p.hands_played,
+      tournamentsWon: p.tournaments_won, beersOwed: debts[p.id] || 0,
+    }));
+  }
+
+  // ------------------------------------------------------------ debts
+  async debts(id) {
+    const rows = await this.store.debtsOf(id);
+    const ids = [...new Set(rows.flatMap((d) => [d.debtor_id, d.creditor_id]).filter(Boolean))];
+    const names = Object.fromEntries((await this.store.players(ids)).map((p) => [p.id, p.nick]));
+    const view = (d) => ({
+      id: d.id, item: d.item, reason: d.reason, status: d.status, createdAt: d.created_at,
+      debtor: names[d.debtor_id] || '?', creditor: d.creditor_id ? (names[d.creditor_id] || '?') : 'ekipa',
+      canMarkPaid: d.debtor_id === id && d.status === 'open',
+      canConfirm: d.debtor_id !== id && (d.creditor_id === id || d.creditor_id === null),
+    });
+    return {
+      owe: rows.filter((d) => d.debtor_id === id).map(view),
+      owed: rows.filter((d) => d.creditor_id === id).map(view),
+      team: rows.filter((d) => d.creditor_id === null && d.debtor_id !== id).map(view),
+    };
+  }
+
+  /** Debtor says "oddane"; it is crossed out only after the creditor (or, for team debts, anyone else) confirms. */
+  async markPaid(id, debtId) {
+    const d = await this.store.debt(debtId);
+    if (!d || d.debtor_id !== id) return { error: 'To nie Twój dług.' };
+    if (d.status !== 'open') return { ok: true };
+    await this.store.updateDebt(debtId, { status: 'paid', paid_at: new Date().toISOString() });
+    return { ok: true };
+  }
+
+  async confirm(id, debtId) {
+    const d = await this.store.debt(debtId);
+    if (!d) return { error: 'Nie ma takiego długu.' };
+    if (d.debtor_id === id) return { error: 'Swojego długu nie potwierdzisz sam 😉' };
+    if (d.creditor_id !== null && d.creditor_id !== id) return { error: 'Potwierdza tylko ten, komu się należy.' };
+    await this.store.updateDebt(debtId, { status: 'confirmed', confirmed_at: new Date().toISOString(), confirmed_by: id });
+    return { ok: true };
+  }
+}
+
+module.exports = { Accounts, levelFor, handDelta, placeDelta, hashPassword, checkPassword, TOP_UP };

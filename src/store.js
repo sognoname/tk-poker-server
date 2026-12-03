@@ -1,0 +1,122 @@
+'use strict';
+/*
+ * Persistence for accounts, sessions, debts and tournaments.
+ *  - Supabase (Postgres via PostgREST) when SUPABASE_URL + SUPABASE_SERVICE_KEY are set
+ *  - otherwise a JSON file (server/data/db.json) – handy for the laptop + tunnel setup
+ * Only the game server talks to the database (service key never leaves the server).
+ */
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const PLAYER_DEFAULTS = {
+  balance: 20000, rating: 1000, hands_played: 0, hands_won: 0, total_won: 0, biggest_pot: 0,
+  tournaments_played: 0, tournaments_won: 0, in_play: 0, avatar: 0,
+};
+
+// ------------------------------------------------------------------ JSON file store
+function fileStore(file) {
+  let db = { players: [], sessions: [], debts: [], tournaments: [] };
+  try { db = Object.assign(db, JSON.parse(fs.readFileSync(file, 'utf8'))); } catch (_) { /* fresh */ }
+  let timer = null;
+  const save = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const tmp = file + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(db));
+      fs.renameSync(tmp, file);
+    }, 50);
+  };
+  const clone = (o) => (o ? JSON.parse(JSON.stringify(o)) : null);
+  return {
+    kind: 'file',
+    async playerByNick(nick) { return clone(db.players.find((p) => p.nick_lower === nick.toLowerCase())); },
+    async player(id) { return clone(db.players.find((p) => p.id === id)); },
+    async players(ids) { return clone(db.players.filter((p) => ids.includes(p.id))); },
+    async createPlayer(row) {
+      const p = Object.assign({ id: crypto.randomUUID(), created_at: new Date().toISOString() }, PLAYER_DEFAULTS, row);
+      db.players.push(p); save(); return clone(p);
+    },
+    async updatePlayer(id, patch) {
+      const p = db.players.find((x) => x.id === id); if (!p) return null;
+      Object.assign(p, patch); save(); return clone(p);
+    },
+    async playersWithInPlay() { return clone(db.players.filter((p) => p.in_play > 0)); },
+    async top(order, limit) { return clone([...db.players].sort((a, b) => b[order] - a[order]).slice(0, limit)); },
+    async createSession(playerId) {
+      const token = crypto.randomBytes(24).toString('hex');
+      db.sessions.push({ token, player_id: playerId, created_at: new Date().toISOString() }); save(); return token;
+    },
+    async sessionPlayer(token) { const s = db.sessions.find((x) => x.token === token); return s ? s.player_id : null; },
+    async addDebt(row) {
+      const d = Object.assign({ id: crypto.randomUUID(), status: 'open', created_at: new Date().toISOString() }, row);
+      db.debts.push(d); save(); return clone(d);
+    },
+    async debt(id) { return clone(db.debts.find((d) => d.id === id)); },
+    async updateDebt(id, patch) { const d = db.debts.find((x) => x.id === id); if (!d) return null; Object.assign(d, patch); save(); return clone(d); },
+    async debtsOf(playerId) {
+      return clone(db.debts.filter((d) => d.status !== 'confirmed' && (d.debtor_id === playerId || d.creditor_id === playerId || d.creditor_id === null)));
+    },
+    async openDebtCounts(ids) {
+      const out = {}; for (const id of ids) out[id] = db.debts.filter((d) => d.debtor_id === id && d.status !== 'confirmed').length;
+      return out;
+    },
+    async addTournament(row) { const t = Object.assign({ id: crypto.randomUUID(), created_at: new Date().toISOString() }, row); db.tournaments.push(t); save(); return clone(t); },
+    flush() { clearTimeout(timer); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(db)); },
+  };
+}
+
+// ------------------------------------------------------------------ Supabase (PostgREST)
+function supabaseStore(url, key, fetchImpl = fetch) {
+  const base = url.replace(/\/$/, '') + '/rest/v1/';
+  const headers = { apikey: key, Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', Prefer: 'return=representation' };
+  async function req(method, table, query = '', body) {
+    const res = await fetchImpl(base + table + (query ? '?' + query : ''), { method, headers, body: body ? JSON.stringify(body) : undefined });
+    if (!res.ok) throw new Error(`Supabase ${method} ${table}: ${res.status} ${await res.text()}`);
+    const txt = await res.text();
+    return txt ? JSON.parse(txt) : [];
+  }
+  const one = (rows) => (rows && rows.length ? rows[0] : null);
+  const enc = encodeURIComponent;
+  return {
+    kind: 'supabase',
+    async playerByNick(nick) { return one(await req('GET', 'players', `nick_lower=eq.${enc(nick.toLowerCase())}&limit=1`)); },
+    async player(id) { return one(await req('GET', 'players', `id=eq.${enc(id)}&limit=1`)); },
+    async players(ids) { return ids.length ? req('GET', 'players', `id=in.(${ids.map(enc).join(',')})`) : []; },
+    async createPlayer(row) { return one(await req('POST', 'players', '', Object.assign({}, PLAYER_DEFAULTS, row))); },
+    async updatePlayer(id, patch) { return one(await req('PATCH', 'players', `id=eq.${enc(id)}`, patch)); },
+    async playersWithInPlay() { return req('GET', 'players', 'in_play=gt.0'); },
+    async top(order, limit) { return req('GET', 'players', `order=${order}.desc&limit=${limit}`); },
+    async createSession(playerId) {
+      const token = crypto.randomBytes(24).toString('hex');
+      await req('POST', 'sessions', '', { token, player_id: playerId }); return token;
+    },
+    async sessionPlayer(token) { const s = one(await req('GET', 'sessions', `token=eq.${enc(token)}&limit=1`)); return s ? s.player_id : null; },
+    async addDebt(row) { return one(await req('POST', 'debts', '', Object.assign({ status: 'open' }, row))); },
+    async debt(id) { return one(await req('GET', 'debts', `id=eq.${enc(id)}&limit=1`)); },
+    async updateDebt(id, patch) { return one(await req('PATCH', 'debts', `id=eq.${enc(id)}`, patch)); },
+    async debtsOf(playerId) {
+      const id = enc(playerId);
+      return req('GET', 'debts', `status=neq.confirmed&or=(debtor_id.eq.${id},creditor_id.eq.${id},creditor_id.is.null)&order=created_at.desc&limit=200`);
+    },
+    async openDebtCounts(ids) {
+      const out = {}; for (const i of ids) out[i] = 0;
+      if (!ids.length) return out;
+      const rows = await req('GET', 'debts', `select=debtor_id&status=neq.confirmed&debtor_id=in.(${ids.map(enc).join(',')})`);
+      for (const r of rows) out[r.debtor_id] = (out[r.debtor_id] || 0) + 1;
+      return out;
+    },
+    async addTournament(row) { return one(await req('POST', 'tournaments', '', row)); },
+    flush() {},
+  };
+}
+
+function createStore() {
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_KEY;
+  if (url && key) return supabaseStore(url, key);
+  return fileStore(process.env.DB_FILE || path.join(__dirname, '..', 'data', 'db.json'));
+}
+
+module.exports = { createStore, fileStore, supabaseStore, PLAYER_DEFAULTS };
