@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: tk-poker
+    runtime: node
+    plan: free
+    rootDir: server
+    buildCommand: npm install
+    startCommand: node src/server.js
+    healthCheckPath: /health
+    envVars:
+      # klucze z Supabase (Project Settings → API) – Render zapyta o nie przy tworzeniu usługi
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_KEY
+        sync: false

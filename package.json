@@ -1,0 +1,14 @@
+{
+  "name": "poker-server",
+  "version": "1.0.0",
+  "description": "Serwer Texas Hold'em No-Limit (max 6 graczy) dla aplikacji Android",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/server.js",
+    "test": "node test/run.js && node test/store.js"
+  },
+  "engines": { "node": ">=18" },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
