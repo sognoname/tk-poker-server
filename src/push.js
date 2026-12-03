@@ -19,6 +19,10 @@ function loadAccount() {
       a = { project_id: f('project_id'), client_email: f('client_email'), private_key: key ? key.replace(/\\n/g, '\n') + '\n' : null };
     }
     if (!a.client_email || !a.private_key || !a.project_id) throw new Error('brak pól client_email / private_key / project_id');
+    // copied on a phone, long lines may come with stray line breaks / spaces inside the values
+    a.client_email = String(a.client_email).replace(/\s+/g, '');
+    a.project_id = String(a.project_id).replace(/\s+/g, '');
+    console.log(`Firebase: projekt ${a.project_id}, konto ${a.client_email.replace(/^(.{12}).*(@.*)$/, '$1…$2')} (${a.client_email.length} zn.)`);
     return a;
   } catch (e) {
     console.error('FIREBASE_SERVICE_ACCOUNT nieprawidłowy:', e.message);
