@@ -363,6 +363,16 @@ async function sitDown(ws, msg) {
 }
 
 const server = http.createServer((req, res) => {
+  // which app version is required / newest – the app asks at start and shows "update required" when it is too old.
+  // Set on Render: MIN_APP_VERSION (versionCode below which the app is blocked), LATEST_APP_VERSION, APP_UPDATE_URL.
+  if (req.url === '/version') {
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    res.end(JSON.stringify({
+      min: Number(process.env.MIN_APP_VERSION) || 0, latest: Number(process.env.LATEST_APP_VERSION) || 0,
+      url: process.env.APP_UPDATE_URL || 'https://nadzoruj.com/poker/',
+    }));
+    return;
+  }
   if (req.url === '/health' || req.url === '/') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ ok: true, rooms: rooms.size, players: sockets.size }));
