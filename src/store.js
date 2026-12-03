@@ -16,7 +16,7 @@ const PLAYER_DEFAULTS = {
 
 // ------------------------------------------------------------------ JSON file store
 function fileStore(file) {
-  let db = { players: [], sessions: [], debts: [], tournaments: [], friends: [] };
+  let db = { players: [], sessions: [], debts: [], tournaments: [], friends: [], push_tokens: [] };
   try { db = Object.assign(db, JSON.parse(fs.readFileSync(file, 'utf8'))); } catch (_) { /* fresh */ }
   let timer = null;
   const save = () => {
@@ -70,6 +70,12 @@ function fileStore(file) {
     },
     async updateFriendLink(id, patch) { const f = db.friends.find((x) => x.id === id); if (!f) return null; Object.assign(f, patch); save(); return clone(f); },
     async deleteFriendLink(id) { db.friends = db.friends.filter((f) => f.id !== id); save(); },
+    async savePushToken(playerId, token) {
+      db.push_tokens = db.push_tokens.filter((t) => t.token !== token);
+      db.push_tokens.push({ token, player_id: playerId, updated_at: new Date().toISOString() }); save();
+    },
+    async pushTokens(playerId) { return db.push_tokens.filter((t) => t.player_id === playerId).map((t) => t.token); },
+    async deletePushToken(token) { db.push_tokens = db.push_tokens.filter((t) => t.token !== token); save(); },
     flush() { clearTimeout(timer); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(db)); },
   };
 }
@@ -121,6 +127,12 @@ function supabaseStore(url, key, fetchImpl = fetch) {
     async addFriendLink(row) { return one(await req('POST', 'friends', '', Object.assign({ status: 'pending' }, row))); },
     async updateFriendLink(id, patch) { return one(await req('PATCH', 'friends', `id=eq.${enc(id)}`, patch)); },
     async deleteFriendLink(id) { await req('DELETE', 'friends', `id=eq.${enc(id)}`); },
+    async savePushToken(playerId, token) {
+      await req('DELETE', 'push_tokens', `token=eq.${enc(token)}`);
+      await req('POST', 'push_tokens', '', { token, player_id: playerId });
+    },
+    async pushTokens(playerId) { return (await req('GET', 'push_tokens', `select=token&player_id=eq.${enc(playerId)}`)).map((r) => r.token); },
+    async deletePushToken(token) { await req('DELETE', 'push_tokens', `token=eq.${enc(token)}`); },
     flush() {},
   };
 }

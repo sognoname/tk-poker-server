@@ -196,9 +196,12 @@ function handle(ws, msg) {
 }
 
 // ------------------------------------------------------------------ accounts
+const push = require('./push').createPush(store);
+console.log(`Powiadomienia push: ${push.enabled ? 'włączone (Firebase)' : 'wyłączone (brak FIREBASE_SERVICE_ACCOUNT)'}`);
+
 const ACCOUNT_MSGS = new Set(['register', 'login', 'auth', 'logout', 'profile', 'setAvatar', 'topUp', 'leaderboard',
   'debts', 'debtPaid', 'debtConfirm', 'botBuyIn', 'botCashOut', 'botHand',
-  'friends', 'friendAdd', 'friendAccept', 'friendRemove', 'invite']);
+  'friends', 'friendAdd', 'friendAccept', 'friendRemove', 'invite', 'pushToken']);
 
 // ------------------------------------------------------------------ presence (who is online, who sits where)
 const online = new Map(); // accountId → Set<ws>
@@ -279,7 +282,10 @@ async function handleAccount(ws, msg) {
       const r = await accounts.addFriend(id, msg.nick);
       if (r.error) return send(ws, { t: 'error', msg: r.error });
       send(ws, { t: 'toast', msg: r.accepted ? `${r.other.nick} jest teraz Twoim znajomym 🤝` : `Wysłano zaproszenie do ${r.other.nick}` });
-      if (!r.accepted) pushTo(r.other.id, { t: 'toast', msg: `${ws.nick} chce dodać Cię do znajomych – zajrzyj do Znajomych` });
+      if (!r.accepted) {
+        pushTo(r.other.id, { t: 'toast', msg: `${ws.nick} chce dodać Cię do znajomych – zajrzyj do Znajomych` });
+        if (!online.has(r.other.id)) push.send(r.other.id, 'Nowy znajomy?', `${ws.nick} chce dodać Cię do znajomych w TK Poker`, { type: 'friend' });
+      }
       await pushFriends(r.other.id);
       return pushFriends(id);
     }
@@ -287,6 +293,7 @@ async function handleAccount(ws, msg) {
       const r = await accounts.acceptFriend(id, String(msg.id));
       if (r.error) return send(ws, { t: 'error', msg: r.error });
       pushTo(r.otherId, { t: 'toast', msg: `${ws.nick} przyjął Twoje zaproszenie do znajomych 🤝` });
+      if (!online.has(r.otherId)) push.send(r.otherId, 'Macie się w znajomych 🤝', `${ws.nick} przyjął Twoje zaproszenie`, { type: 'friend' });
       await pushFriends(r.otherId);
       return pushFriends(id);
     }
@@ -302,17 +309,27 @@ async function handleAccount(ws, msg) {
       const t = roomOf(id);
       if (!t) return send(ws, { t: 'error', msg: 'Najpierw usiądź przy stole – zaprosisz znajomych do niego.' });
       if (!(await accounts.areFriends(id, friendId))) return send(ws, { t: 'error', msg: 'Możesz zapraszać tylko znajomych.' });
-      if (!online.has(friendId)) return send(ws, { t: 'error', msg: 'Ten znajomy nie ma teraz otwartej gry.' });
       if (t.players().some((p) => p.accountId === friendId)) return send(ws, { t: 'toast', msg: 'Ten znajomy już siedzi przy Twoim stole.' });
       if (t.tour && t.started) return send(ws, { t: 'error', msg: 'Turniej już trwa – nowi gracze nie mogą dołączyć.' });
       const free = 6 - t.players().length;
       if (free <= 0) return send(ws, { t: 'error', msg: 'Przy stole nie ma wolnego miejsca.' });
-      pushTo(friendId, {
+      const inv = {
         t: 'invite', fromId: id, from: ws.nick, room: t.id,
         item: t.tour ? t.tour.item : null, started: !!(t.tour && t.started),
         sb: t.settings.smallBlind, bb: t.settings.bigBlind, players: t.players().length,
-      });
-      return send(ws, { t: 'toast', msg: 'Zaproszenie wysłane ✉️' });
+      };
+      if (online.has(friendId)) { pushTo(friendId, inv); return send(ws, { t: 'toast', msg: 'Zaproszenie wysłane ✉️' }); }
+      // app closed → notification on the phone; tapping it opens the game at this table
+      const sent = await push.send(friendId, `${ws.nick} zaprasza Cię do gry! 🃏`,
+        t.tour ? `Turniej o: ${t.tour.item} · stół ${t.id}` : `Stół ${t.id} · graczy ${t.players().length}/6`,
+        { type: 'invite', room: t.id, from: ws.nick, fromId: id, item: inv.item || '', sb: inv.sb, bb: inv.bb, players: inv.players });
+      return send(ws, sent ? { t: 'toast', msg: 'Znajomy nie ma otwartej gry – wysłano powiadomienie na telefon 📲' }
+        : { t: 'error', msg: 'Ten znajomy nie ma teraz otwartej gry, a powiadomienia ma wyłączone.' });
+    }
+    case 'pushToken': {
+      const tok = String(msg.token || '');
+      if (tok.length > 20 && tok.length < 4096) await store.savePushToken(id, tok);
+      return;
     }
     case 'botHand': {
       await accounts.recordHand([{ id, won: !!msg.won, involved: !!msg.involved, pot: clampInt(msg.pot, 0, 1e9, 0), ratingWeight: 0.25 }]);
