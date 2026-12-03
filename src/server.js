@@ -51,7 +51,7 @@ function clampInt(v, min, max, def) {
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : def;
 }
 
-function createTable(settings) {
+function createTable(settings, fixedCode = null) {
   const bb = clampInt(settings.bigBlind, 2, 100000, 20);
   const s = {
     bigBlind: bb,
@@ -62,7 +62,9 @@ function createTable(settings) {
   };
   const item = settings.tournament && String(settings.tournament.item || '').trim().slice(0, 40);
   if (settings.tournament) s.tournament = { item: item || null, handsPerLevel: clampInt(settings.tournament.handsPerLevel, 3, 20, 6) };
-  const code = newCode();
+  else if (settings.blindsEvery) s.blindsEvery = clampInt(settings.blindsEvery, 2, 50, 10);
+  if (fixedCode) { s.permanent = true; s.name = String(settings.name || fixedCode); }
+  const code = fixedCode || newCode();
   const t = new Table(code, s, pushState, pushEvent);
   t.onHandResult = (table, entries) => {
     accounts.recordHand(entries.filter((e) => e.id))
@@ -122,6 +124,7 @@ function handle(ws, msg) {
 
   switch (msg.t) {
     case 'ping': return send(ws, { t: 'pong', ts: msg.ts });
+    case 'tables': return send(ws, { t: 'tables', tables: publicTables() });
 
     case 'create':
     case 'join':
@@ -250,7 +253,7 @@ async function handleAccount(ws, msg) {
   switch (msg.t) {
     case 'profile': return sendProfile(ws);
     case 'setAvatar': await accounts.setAvatar(id, msg.avatar); return sendProfile(ws);
-    case 'topUp': await accounts.topUp(id); await refreshAccountSeats(id); send(ws, { t: 'toast', msg: '+100 zł! Stawiasz piwo ekipie 🍺' }); return sendProfile(ws);
+    case 'topUp': await accounts.topUp(id); send(ws, { t: 'toast', msg: '+100 zł na koncie 💰' }); return sendProfile(ws);
     case 'leaderboard': {
       const kind = ['rating', 'winnings', 'tournaments'].includes(msg.kind) ? msg.kind : 'rating';
       return send(ws, { t: 'leaderboard', kind, rows: await accounts.leaderboard(kind) });
@@ -433,11 +436,34 @@ setInterval(() => {
   for (const [code, t] of rooms) {
     const anyone = t.players().some((p) => p.connected && !p.isBot);
     const humans = t.players().filter((p) => !p.isBot);
+    if (t.permanent) {
+      // permanent tables never close; somebody gone for over 3 minutes loses the seat (chips back to the account)
+      for (const p of humans) if (!p.connected && p.disconnectedAt && Date.now() - p.disconnectedAt > 180000 && !p.leaving) { p.leaving = true; t.removePlayer(p); }
+      continue;
+    }
     if (!humans.length) { closeRoom(code, t); continue; }
     if (!anyone && Date.now() - t.lastActivity > 10 * 60 * 1000) closeRoom(code, t);
     if (anyone) t.lastActivity = Math.max(t.lastActivity, Date.now() - 1);
   }
 }, 15000);
+
+// ------------------------------------------------------------------ three permanent public tables
+const PERMANENT = [
+  { code: 'STOL1', name: 'Stół 1 · niskie', smallBlind: 100, bigBlind: 200, startStack: 4000 },
+  { code: 'STOL2', name: 'Stół 2 · średnie', smallBlind: 500, bigBlind: 1000, startStack: 20000 },
+  { code: 'STOL3', name: 'Stół 3 · wysokie', smallBlind: 2500, bigBlind: 5000, startStack: 100000 },
+];
+for (const p of PERMANENT) createTable({ ...p, turnTime: 20, timeBank: 30 }, p.code);
+function publicTables() {
+  return PERMANENT.map((p) => {
+    const t = rooms.get(p.code);
+    const ps = t ? t.players() : [];
+    return {
+      code: p.code, name: p.name, sb: t ? t.settings.smallBlind : p.smallBlind, bb: t ? t.settings.bigBlind : p.bigBlind,
+      buyIn: p.startStack, players: ps.length, humans: ps.filter((x) => !x.isBot).map((x) => x.name), started: !!(t && t.started),
+    };
+  });
+}
 
 server.listen(PORT, () => console.log(`Poker server on :${PORT}`));
 

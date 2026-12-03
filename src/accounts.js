@@ -130,8 +130,8 @@ class Accounts {
   async topUp(id) {
     return this.locked(id, async () => {
       const p = await this.store.player(id);
+      // free top-up – beers and bottles are only stakes of closed tournaments now
       await this.store.updatePlayer(id, { balance: p.balance + TOP_UP });
-      await this.store.addDebt({ debtor_id: id, creditor_id: null, item: TOP_UP_ITEM, reason: 'Doładowanie 100 zł' });
       return { ok: true };
     });
   }

@@ -10,6 +10,8 @@ const TOUR_LEVELS = [[10, 20], [15, 30], [25, 50], [50, 100], [75, 150], [100, 2
 const TOUR_STACK = 1500;
 // 950–1049 pkt = poziom 5 (start: 1000), każde kolejne 100 pkt = poziom wyżej/niżej
 const levelFor = (rating) => Math.max(1, Math.floor((rating - 950) / 100) + 5);
+// cash games with rising stakes: blinds = base × this, one step every N hands
+const BLIND_STEPS = [1, 2, 3, 4, 6, 8, 10, 15, 20, 30, 40, 60, 80, 100];
 const PAUSE_VOTE_MS = 30_000;          // time to agree on a break
 const PAUSE_MAX_MS = 15 * 60_000;       // a break ends by itself after 15 minutes
 const DELAY = {
@@ -69,6 +71,12 @@ class Table {
     this.onTournamentEnd = null; // (table, places) => void
     this.tour = this.settings.tournament ? { item: this.settings.tournament.item, handsPerLevel: this.settings.tournament.handsPerLevel || 6, level: 0, places: [], finished: false } : null;
     if (this.tour) { this.settings.smallBlind = TOUR_LEVELS[0][0]; this.settings.bigBlind = TOUR_LEVELS[0][1]; this.settings.startStack = TOUR_STACK; }
+    // permanent public tables (always open, reset when the last person leaves) and rising cash stakes
+    this.permanent = !!this.settings.permanent;
+    this.name = this.settings.name || null;
+    this.blindsEvery = this.tour ? 0 : (this.settings.blindsEvery || 0);
+    this.baseBlinds = [this.settings.smallBlind, this.settings.bigBlind];
+    this.blindLevel = 0;
   }
 
   // ---------------------------------------------------------------- players
@@ -181,10 +189,26 @@ class Table {
     if (h) h.inHand = false;
     this.event({ e: 'leave', seat: p.seat, name: p.name });
     if (this.hostId === p.id) {
-      const next = this.players().find((x) => !x.isBot);
+      // the next person (never a bot) becomes the host
+      const next = this.players().find((x) => !x.isBot && !x.leaving);
       this.hostId = next ? next.id : null;
+      if (next) this.event({ e: 'chat', seat: -1, name: 'Stół', text: `${next.name} jest teraz gospodarzem stołu ★`, emote: null });
+    }
+    // nobody (human) left: the bots go too; a permanent table goes back to its starting state
+    if (!this.players().some((x) => !x.isBot)) {
+      for (const b of this.players()) { this.seats[b.seat] = null; this.event({ e: 'leave', seat: b.seat, name: b.name }); }
+      if (this.permanent) this.resetEmpty();
     }
     this.changed();
+  }
+
+  /** Permanent table emptied: waiting for players again, stakes back to the start. */
+  resetEmpty() {
+    clearTimeout(this.timer); clearTimeout(this.flowTimer); clearTimeout(this.pauseTimer);
+    this.flowTimer = null; this.timer = null; this.pause = null; this.frozen = null; this.waitingStart = false;
+    this.started = false; this.phase = 'waiting'; this.handNo = 0; this.dealer = -1; this.toAct = -1;
+    this.sbSeat = -1; this.bbSeat = -1; this.board = []; this.hs = {}; this.lastResult = null; this.hostId = null;
+    this.blindLevel = 0; [this.settings.smallBlind, this.settings.bigBlind] = this.baseBlinds;
   }
 
   setConnected(p, connected) {
@@ -320,6 +344,16 @@ class Table {
       }
     }
     if (this.tour && this.tour.finished) { this.phase = 'finished'; this.changed(); return; }
+    if (this.blindsEvery) {
+      const lv = Math.min(BLIND_STEPS.length - 1, Math.floor(this.handNo / this.blindsEvery));
+      if (lv !== this.blindLevel) {
+        this.blindLevel = lv;
+        this.settings.smallBlind = this.baseBlinds[0] * BLIND_STEPS[lv];
+        this.settings.bigBlind = this.baseBlinds[1] * BLIND_STEPS[lv];
+        this.event({ e: 'level', count: lv + 1 });
+        this.event({ e: 'chat', seat: -1, name: 'Stół', text: `Stawki rosną: ${this.settings.smallBlind / 100}/${this.settings.bigBlind / 100} zł`, emote: null });
+      }
+    }
     if (this.tour) {
       const lv = Math.min(TOUR_LEVELS.length - 1, Math.floor(this.handNo / this.tour.handsPerLevel));
       if (lv !== this.tour.level) {
@@ -834,6 +868,13 @@ class Table {
       timeTotalMs: this.toAct >= 0 ? (this.usingTimeBank ? this.deadline - this.bankStarted : this.deadline - this.turnStarted) : 0,
       usingTimeBank: this.usingTimeBank,
       seats, me: my, result: this.lastResult,
+      permanent: this.permanent, name: this.name,
+      blindUp: this.blindsEvery ? {
+        every: this.blindsEvery, level: this.blindLevel + 1,
+        handsToNextLevel: this.blindsEvery - (this.handNo % this.blindsEvery),
+        nextSb: this.baseBlinds[0] * BLIND_STEPS[Math.min(BLIND_STEPS.length - 1, this.blindLevel + 1)],
+        nextBb: this.baseBlinds[1] * BLIND_STEPS[Math.min(BLIND_STEPS.length - 1, this.blindLevel + 1)],
+      } : null,
       tour: this.tour ? {
         item: this.tour.item, level: this.tour.level + 1,
         handsToNextLevel: this.tour.handsPerLevel - (this.handNo % this.tour.handsPerLevel),
