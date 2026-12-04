@@ -100,8 +100,13 @@ class Accounts {
       id: p.id, nick: p.nick, avatar: p.avatar, balance: p.balance, inPlay: p.in_play, rating: p.rating, level: levelFor(p.rating),
       handsPlayed: p.hands_played, handsWon: p.hands_won, totalWon: p.total_won, biggestPot: p.biggest_pot,
       tournamentsPlayed: p.tournaments_played, tournamentsWon: p.tournaments_won, beersOwed: debts[id] || 0,
-      bestCat: (p.best_hand_score || 0) >> 20,
+      bestCat: (p.best_hand_score || 0) >> 20, slots: Accounts.slotStats(p),
     };
+  }
+
+  /** one-armed bandit totals shown next to the poker stats (grosze) */
+  static slotStats(p) {
+    return { spins: p.slot_spins || 0, wins: p.slot_wins || 0, staked: p.slot_staked || 0, paid: p.slot_paid || 0, best: p.slot_best || 0 };
   }
 
   async setAvatar(id, avatar) { await this.store.updatePlayer(id, { avatar: Number(avatar) || 0 }); }
@@ -311,7 +316,11 @@ class Accounts {
       if (!p || p.balance < cost) return { error: 'Za mało środków na koncie.' };
       const r = slots.spin(lines);
       const win = bet * r.mult;
-      await this.store.updatePlayer(id, { balance: p.balance - cost + win });
+      await this.store.updatePlayer(id, {
+        balance: p.balance - cost + win,
+        slot_spins: (p.slot_spins || 0) + 1, slot_wins: (p.slot_wins || 0) + (win > 0 ? 1 : 0),
+        slot_staked: (p.slot_staked || 0) + cost, slot_paid: (p.slot_paid || 0) + win, slot_best: Math.max(p.slot_best || 0, win),
+      });
       return { grid: r.grid, wins: r.wins, mult: r.mult, win, bet, lines, balance: p.balance - cost + win };
     });
   }
@@ -340,6 +349,7 @@ class Accounts {
       tournamentsPlayed: p.tournaments_played, tournamentsWon: p.tournaments_won, since: p.created_at || null,
       bestCat: (p.best_hand_score || 0) >> 20,
       losses: p.losses || 0, bestHand: p.best_hand || null, bestHandCards: p.best_hand_cards ? p.best_hand_cards.split(' ') : [],
+      slots: Accounts.slotStats(p),
       photo: await this.photo(id), friend,
     };
   }
