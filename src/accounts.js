@@ -130,8 +130,13 @@ class Accounts {
   async topUp(id) {
     return this.locked(id, async () => {
       const p = await this.store.player(id);
-      // free top-up – beers and bottles are only stakes of closed tournaments now
       await this.store.updatePlayer(id, { balance: p.balance + TOP_UP });
+      // +100 zł costs a beer for the game's creator (CREATOR_NICK, default "Tomek") – he sees it in "Kto mi wisi"
+      const creator = await this.store.playerByNick(process.env.CREATOR_NICK || 'Tomek');
+      if (creator && creator.id !== id) {
+        await this.store.addDebt({ debtor_id: id, creditor_id: creator.id, item: 'piwo', reason: `Doładowanie +${TOP_UP / 100} zł – piwo dla twórcy gry` });
+        return { ok: true, beer: creator.nick, creatorId: creator.id, from: p.nick };
+      }
       return { ok: true };
     });
   }

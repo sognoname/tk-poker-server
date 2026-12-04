@@ -271,7 +271,12 @@ async function handleAccount(ws, msg) {
       if (info) { const pr = presence(info.id); info.online = pr.online; }
       return send(ws, { t: 'playerInfo', info });
     }
-    case 'topUp': await accounts.topUp(id); send(ws, { t: 'toast', msg: '+100 zł na koncie 💰' }); return sendProfile(ws);
+    case 'topUp': {
+      const r = await accounts.topUp(id);
+      send(ws, { t: 'toast', msg: r.beer ? `+100 zł na koncie 💰 – stawiasz piwo 🍺 dla ${r.beer}` : '+100 zł na koncie 💰' });
+      if (r.creatorId) pushTo(r.creatorId, { t: 'toast', msg: `🍺 ${r.from} doładował konto – wisi Ci piwo!` });
+      return sendProfile(ws);
+    }
     case 'leaderboard': {
       const kind = ['rating', 'winnings', 'tournaments'].includes(msg.kind) ? msg.kind : 'rating';
       return send(ws, { t: 'leaderboard', kind, rows: await accounts.leaderboard(kind) });
