@@ -16,7 +16,7 @@ const PLAYER_DEFAULTS = {
 
 // ------------------------------------------------------------------ JSON file store
 function fileStore(file) {
-  let db = { players: [], sessions: [], debts: [], tournaments: [], friends: [], push_tokens: [] };
+  let db = { players: [], sessions: [], debts: [], tournaments: [], friends: [], push_tokens: [], photos: [] };
   try { db = Object.assign(db, JSON.parse(fs.readFileSync(file, 'utf8'))); } catch (_) { /* fresh */ }
   let timer = null;
   const save = () => {
@@ -76,6 +76,11 @@ function fileStore(file) {
     },
     async pushTokens(playerId) { return db.push_tokens.filter((t) => t.player_id === playerId).map((t) => t.token); },
     async deletePushToken(token) { db.push_tokens = db.push_tokens.filter((t) => t.token !== token); save(); },
+    async savePhoto(playerId, data) {
+      db.photos = db.photos.filter((x) => x.player_id !== playerId);
+      db.photos.push({ player_id: playerId, data, updated_at: new Date().toISOString() }); save();
+    },
+    async photo(playerId) { const x = db.photos.find((r) => r.player_id === playerId); return x ? x.data : null; },
     flush() { clearTimeout(timer); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(db)); },
   };
 }
@@ -133,6 +138,11 @@ function supabaseStore(url, key, fetchImpl = fetch) {
     },
     async pushTokens(playerId) { return (await req('GET', 'push_tokens', `select=token&player_id=eq.${enc(playerId)}`)).map((r) => r.token); },
     async deletePushToken(token) { await req('DELETE', 'push_tokens', `token=eq.${enc(token)}`); },
+    async savePhoto(playerId, data) {
+      await req('DELETE', 'photos', `player_id=eq.${enc(playerId)}`);
+      await req('POST', 'photos', '', { player_id: playerId, data });
+    },
+    async photo(playerId) { const r = one(await req('GET', 'photos', `select=data&player_id=eq.${enc(playerId)}&limit=1`)); return r ? r.data : null; },
     flush() {},
   };
 }

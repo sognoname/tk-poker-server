@@ -258,6 +258,32 @@ class Accounts {
     return { ok: true };
   }
 
+  /** Profile photo (base64 JPEG) kept with the account, so every phone and every table sees it. */
+  static validPhoto(data) { return typeof data === 'string' && data.length <= 70000 && data.startsWith('/9j/') && /^[A-Za-z0-9+/=]+$/.test(data); }
+  async setPhoto(id, data) {
+    if (!Accounts.validPhoto(data)) return { error: 'Nieprawidłowe zdjęcie.' };
+    await this.store.savePhoto(id, data); return {};
+  }
+  async photo(id) { try { return await this.store.photo(id); } catch (_) { return null; } }
+
+  /** What others see after tapping a player at the table. */
+  async playerInfo(viewerId, id) {
+    const p = await this.store.player(id);
+    if (!p) return null;
+    let friend = 'no';
+    if (viewerId === id) friend = 'me';
+    else {
+      const l = (await this.store.friendLinks(viewerId)).find((x) => x.from_id === id || x.to_id === id);
+      if (l) friend = l.status === 'accepted' ? 'yes' : 'pending';
+    }
+    return {
+      id: p.id, nick: p.nick, avatar: p.avatar, level: levelFor(p.rating), rating: p.rating,
+      handsPlayed: p.hands_played, handsWon: p.hands_won, totalWon: p.total_won, biggestPot: p.biggest_pot,
+      tournamentsPlayed: p.tournaments_played, tournamentsWon: p.tournaments_won, since: p.created_at || null,
+      photo: await this.photo(id), friend,
+    };
+  }
+
   async areFriends(a, b) {
     return (await this.store.friendLinks(a)).some((l) => l.status === 'accepted' && (l.from_id === b || l.to_id === b));
   }

@@ -170,11 +170,10 @@ function handle(ws, msg) {
     case 'resume': err = table.resume(me); break;
     case 'photo': {
       const data = String(msg.data || '');
-      if (data.length > 40000 || !/^[A-Za-z0-9+/=]+$/.test(data) || !data.startsWith('/9j/')) { err = 'Nieprawidłowe zdjęcie.'; break; }
-      me.photo = data;
-      me.photoId = crypto.createHash('sha1').update(data).digest('hex').slice(0, 12);
-      for (const [w] of clientsOf(table)) send(w, { t: 'photo', id: me.photoId, data });
-      table.changed();
+      if (!Accounts.validPhoto(data)) { err = 'Nieprawidłowe zdjęcie.'; break; }
+      if (data !== me.photo) showPhoto(table, me, data);
+      // older apps only send the photo at the table: keep it with the account too
+      if (me.accountId) accounts.photo(me.accountId).then((old) => { if (!old) accounts.setPhoto(me.accountId, data); }).catch(() => {});
       break;
     }
     case 'leave':
@@ -204,7 +203,15 @@ console.log(`Powiadomienia push: ${push.enabled ? 'włączone (Firebase)' : 'wy�
 
 const ACCOUNT_MSGS = new Set(['register', 'login', 'auth', 'logout', 'profile', 'setAvatar', 'topUp', 'leaderboard',
   'debts', 'debtPaid', 'debtConfirm', 'botBuyIn', 'botCashOut', 'botHand',
-  'friends', 'friendAdd', 'friendAccept', 'friendRemove', 'invite', 'pushToken']);
+  'friends', 'friendAdd', 'friendAccept', 'friendRemove', 'invite', 'pushToken', 'setPhoto', 'playerInfo']);
+
+/** Puts a photo on a seated player and shows it to everybody at that table. */
+function showPhoto(table, p, data) {
+  p.photo = data;
+  p.photoId = crypto.createHash('sha1').update(data).digest('hex').slice(0, 12);
+  for (const [w] of clientsOf(table)) send(w, { t: 'photo', id: p.photoId, data });
+  table.changed();
+}
 
 // ------------------------------------------------------------------ presence (who is online, who sits where)
 const online = new Map(); // accountId → Set<ws>
@@ -253,6 +260,17 @@ async function handleAccount(ws, msg) {
   switch (msg.t) {
     case 'profile': return sendProfile(ws);
     case 'setAvatar': await accounts.setAvatar(id, msg.avatar); return sendProfile(ws);
+    case 'setPhoto': {
+      const r = await accounts.setPhoto(id, String(msg.data || ''));
+      if (r.error) return send(ws, { t: 'error', msg: r.error });
+      for (const t of rooms.values()) { const p = t.players().find((x) => x.accountId === id); if (p && p.photo !== msg.data) showPhoto(t, p, msg.data); }
+      return;
+    }
+    case 'playerInfo': {
+      const info = await accounts.playerInfo(id, String(msg.id || ''));
+      if (info) { const pr = presence(info.id); info.online = pr.online; }
+      return send(ws, { t: 'playerInfo', info });
+    }
     case 'topUp': await accounts.topUp(id); send(ws, { t: 'toast', msg: '+100 zł na koncie 💰' }); return sendProfile(ws);
     case 'leaderboard': {
       const kind = ['rating', 'winnings', 'tournaments'].includes(msg.kind) ? msg.kind : 'rating';
@@ -361,7 +379,10 @@ async function sitDown(ws, msg) {
     if (msg.t === 'create') rooms.delete(t.id);
     return send(ws, { t: 'error', msg: r.error });
   }
+  const photo = await accounts.photo(account.id);
+  if (photo) { r.player.photo = photo; r.player.photoId = crypto.createHash('sha1').update(photo).digest('hex').slice(0, 12); }
   attach(ws, t, r.player);
+  if (photo) for (const [w] of clientsOf(t)) if (w !== ws) send(w, { t: 'photo', id: r.player.photoId, data: photo });
   sendProfile(ws);
 }
 
@@ -419,7 +440,7 @@ const server = http.createServer((req, res) => {
   res.writeHead(404); res.end();
 });
 
-const wss = new WebSocketServer({ server, maxPayload: 64 * 1024 });
+const wss = new WebSocketServer({ server, maxPayload: 160 * 1024 });
 wss.on('connection', (ws) => {
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });

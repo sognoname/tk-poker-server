@@ -837,7 +837,7 @@ class Table {
         bet: inHand ? h.bet : 0, lastAction: inHand ? h.lastAction : null,
         hasCards: inHand && !h.folded,
         cards: (me && p.id === me.id && inHand) || show ? h.cards : null,
-        timeBank: p.timeBank, isBot: !!p.isBot, photo: p.photoId || null,
+        timeBank: p.timeBank, isBot: !!p.isBot, photo: p.photoId || null, accountId: p.accountId || null,
         level: p.level, beers: p.beers || 0, busted: !!p.busted,
       };
     });
