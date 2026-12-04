@@ -2,7 +2,7 @@
 const http = require('http');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { Table } = require('./table');
+const { Table, MAX_SEATS } = require('./table');
 const { createStore } = require('./store');
 const { Accounts, levelFor } = require('./accounts');
 
@@ -337,7 +337,7 @@ async function handleAccount(ws, msg) {
       if (!(await accounts.areFriends(id, friendId))) return send(ws, { t: 'error', msg: 'Możesz zapraszać tylko znajomych.' });
       if (t.players().some((p) => p.accountId === friendId)) return send(ws, { t: 'toast', msg: 'Ten znajomy już siedzi przy Twoim stole.' });
       if (t.tour && t.started) return send(ws, { t: 'error', msg: 'Turniej już trwa – nowi gracze nie mogą dołączyć.' });
-      const free = 6 - t.players().length;
+      const free = MAX_SEATS - t.players().length;
       if (free <= 0) return send(ws, { t: 'error', msg: 'Przy stole nie ma wolnego miejsca.' });
       const inv = {
         t: 'invite', fromId: id, from: ws.nick, room: t.id,
@@ -347,7 +347,7 @@ async function handleAccount(ws, msg) {
       if (online.has(friendId)) { pushTo(friendId, inv); return send(ws, { t: 'toast', msg: 'Zaproszenie wysłane ✉️' }); }
       // app closed → notification on the phone; tapping it opens the game at this table
       const sent = await push.send(friendId, `${ws.nick} zaprasza Cię do gry! 🃏`,
-        t.tour ? `Turniej o: ${t.tour.item} · stół ${t.id}` : `Stół ${t.id} · graczy ${t.players().length}/6`,
+        t.tour ? `Turniej o: ${t.tour.item} · stół ${t.id}` : `Stół ${t.id} · graczy ${t.players().length}/${MAX_SEATS}`,
         { type: 'invite', room: t.id, from: ws.nick, fromId: id, item: inv.item || '', sb: inv.sb, bb: inv.bb, players: inv.players }, true);
       return send(ws, sent ? { t: 'toast', msg: 'Znajomy nie ma otwartej gry – wysłano powiadomienie na telefon 📲' }
         : { t: 'error', msg: 'Ten znajomy nie ma teraz otwartej gry, a powiadomienia ma wyłączone.' });
@@ -389,6 +389,12 @@ async function sitDown(ws, msg) {
   if (photo) { r.player.photo = photo; r.player.photoId = crypto.createHash('sha1').update(photo).digest('hex').slice(0, 12); }
   attach(ws, t, r.player);
   if (photo) for (const [w] of clientsOf(t)) if (w !== ws) send(w, { t: 'photo', id: r.player.photoId, data: photo });
+  // "Zagraj teraz" with bots on the server: friends can see the table and sit down too
+  const bots = msg.t === 'create' && !t.tour ? clampInt((msg.settings || {}).bots, 0, 6, 0) : 0;
+  if (bots) {
+    for (let i = 0; i < bots; i++) if (t.addBot()) break;
+    t.start(r.player);
+  }
   sendProfile(ws);
 }
 

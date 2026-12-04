@@ -48,8 +48,9 @@ function equity(hole, board, opponents, iters = 300, rnd = Math.random) {
  */
 function decide(p, v, rnd = Math.random) {
   const iters = v.board.length === 0 ? 200 : 300;
-  const eq = equity(v.hole, v.board, Math.min(v.opponents, 5), iters, rnd);
-  const n = Math.max(1, v.opponents);
+  // real opponents rarely all stay in: judge the hand against the 1–3 that usually do
+  const n = Math.max(1, Math.min(v.opponents, v.board.length === 0 ? 2 : 3));
+  const eq = equity(v.hole, v.board, n, iters, rnd);
   const fair = 1 / (n + 1);
   const potOdds = v.toCall > 0 ? v.toCall / (v.pot + v.toCall) : 0;
   const noise = (rnd() - 0.5) * 0.08;
@@ -81,8 +82,11 @@ function decide(p, v, rnd = Math.random) {
     if (v.canRaise && v.board.length > 0 && n <= 2 && rnd() < p.bluff * 0.35) return { action: 'raise', amount: raiseTo(0.4 + rnd() * 0.3) };
     return { action: 'check' };
   }
-  const callBar = potOdds * (1.05 + p.tight * 0.35) - p.station * 0.12;
+  // cheap price (up to ~3 big blinds) → bots stay in more often, like real players
+  const cheap = v.toCall <= v.bigBlind * 3;
+  const callBar = potOdds * (0.85 + p.tight * 0.3) - p.station * 0.15 - (cheap ? 0.06 : 0);
   if (strength >= callBar) return { action: 'call' };
+  if (cheap && rnd() < 0.25 - p.tight * 0.15) return { action: 'call' }; // curious call
   if (v.canRaise && v.board.length > 0 && n === 1 && rnd() < p.bluff * 0.12) return { action: 'raise', amount: raiseTo(0.8) };
   return { action: 'fold' };
 }

@@ -4,7 +4,9 @@ const { newDeck, shuffle } = require('./cards');
 const { bestHand, compare } = require('./evaluator');
 const bot = require('./bot');
 
-const MAX_SEATS = 6;
+const MAX_SEATS = 10;
+/** bots never take the last seats – there's always room for friends to join */
+const FREE_FOR_FRIENDS = 3;
 const TOUR_LEVELS = [[10, 20], [15, 30], [25, 50], [50, 100], [75, 150], [100, 200], [150, 300], [200, 400], [300, 600],
   [400, 800], [600, 1200], [1000, 2000], [1500, 3000], [2500, 5000], [5000, 10000]];
 const TOUR_STACK = 1500;
@@ -87,8 +89,8 @@ class Table {
   addPlayer(name, avatar, account) {
     if (this.tour && this.started) return { error: 'Turniej już trwa – nie można dosiąść się w trakcie.' };
     if (account && this.players().some((p) => p.accountId === account.id)) return { error: 'Już siedzisz przy tym stole.' };
-    const seat = this.seats.findIndex((s) => s === null);
-    if (seat < 0) return { error: 'Stół jest pełny (max 6 graczy).' };
+    const seat = this.freeSeat();
+    if (seat < 0) return { error: `Stół jest pełny (max ${MAX_SEATS} graczy).` };
     const clean = String(name || '').trim().slice(0, 14) || `Gracz ${seat + 1}`;
     if (this.players().some((p) => p.name.toLowerCase() === clean.toLowerCase())) {
       return { error: 'Ten nick jest już zajęty przy stole.' };
@@ -123,8 +125,21 @@ class Table {
     return { player: p };
   }
 
+  /** Free seat as far as possible from everybody already sitting (players spread round the table). */
+  freeSeat() {
+    const taken = this.seats.map((s, i) => (s ? i : -1)).filter((i) => i >= 0);
+    let best = -1; let bestD = -1;
+    for (let i = 0; i < MAX_SEATS; i++) {
+      if (this.seats[i]) continue;
+      const d = taken.length ? Math.min(...taken.map((j) => Math.min(Math.abs(i - j), MAX_SEATS - Math.abs(i - j)))) : 99;
+      if (d > bestD) { bestD = d; best = i; }
+    }
+    return best;
+  }
+
   addBot() {
-    const seat = this.seats.findIndex((x) => x === null);
+    if (MAX_SEATS - this.players().length <= FREE_FOR_FRIENDS) return `Zostaw ${FREE_FOR_FRIENDS} wolne miejsca dla znajomych.`;
+    const seat = this.freeSeat();
     if (seat < 0) return 'Stół jest pełny.';
     const taken = new Set(this.players().map((p) => p.name));
     const free = bot.NAMES.filter((n) => !taken.has(n));
@@ -531,6 +546,8 @@ class Table {
         const full = raiseSize >= this.minRaise;
         if (full) this.minRaise = raiseSize;
         this.currentBet = amount;
+        // a bet / raise cancels everybody's "check / call" pre-choice – after every raise each player decides again
+        for (const q of this.players()) if (q.seat !== seat && q.preAction && q.preAction.type !== 'checkFold') q.preAction = null;
         for (const i of this.live()) {
           if (i === seat || this.hs[i].allIn) continue;
           if (full) { this.hs[i].acted = false; this.hs[i].canRaise = true; }
@@ -560,7 +577,8 @@ class Table {
   }
 
   setPreAction(p, pa) {
-    if (!pa || !['checkFold', 'call', 'callAny'].includes(pa.type)) { p.preAction = null; return; }
+    // "callAny" (auto-call any raise) is gone: every raise needs a decision
+    if (!pa || !['checkFold', 'call'].includes(pa.type)) { p.preAction = null; return; }
     p.preAction = { type: pa.type, amount: Math.floor(Number(pa.amount) || 0) };
   }
 
@@ -899,4 +917,4 @@ class Table {
   destroy() { clearTimeout(this.timer); clearTimeout(this.flowTimer); clearTimeout(this.pauseTimer); }
 }
 
-module.exports = { Table, MAX_SEATS };
+module.exports = { Table, MAX_SEATS, FREE_FOR_FRIENDS };
