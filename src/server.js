@@ -365,17 +365,52 @@ async function sitDown(ws, msg) {
   sendProfile(ws);
 }
 
+// ------------------------------------------------------------------ APK download
+// The newest APK sits in Supabase Storage (public bucket "apk"): latest.json + the file split in parts (50 MB limit per file).
+const APK_STORE = (process.env.SUPABASE_URL || 'https://btktjkczizzbqsexitdv.supabase.co') + '/storage/v1/object/public/apk/';
+let apkInfo = null; let apkInfoAt = 0;
+async function latestApk() {
+  if (Date.now() - apkInfoAt < 60000) return apkInfo;
+  apkInfoAt = Date.now();
+  try { const r = await fetch(APK_STORE + 'latest.json?t=' + Date.now()); if (r.ok) apkInfo = await r.json(); } catch (_) { /* keep the old one */ }
+  return apkInfo;
+}
+async function sendApk(req, res) {
+  const info = await latestApk();
+  if (!info) { res.writeHead(503); res.end('APK niedostępny'); return; }
+  res.writeHead(200, {
+    'content-type': 'application/vnd.android.package-archive', 'content-length': info.size,
+    'content-disposition': 'attachment; filename=poker.apk', 'cache-control': 'no-cache',
+    'access-control-allow-origin': '*',
+  });
+  if (req.method === 'HEAD') { res.end(); return; }
+  const { Readable } = require('stream');
+  try {
+    for (const part of info.parts) {
+      const r = await fetch(APK_STORE + part);
+      if (!r.ok) throw new Error('part ' + part + ' ' + r.status);
+      await new Promise((ok, fail) => { const s = Readable.fromWeb(r.body); s.on('error', fail); s.on('end', ok); s.pipe(res, { end: false }); });
+    }
+    res.end();
+  } catch (e) { console.error('APK:', e.message); res.destroy(); }
+}
+
 const server = http.createServer((req, res) => {
   // which app version is required / newest – the app asks at start and shows "update required" when it is too old.
-  // Set on Render: MIN_APP_VERSION (versionCode below which the app is blocked), LATEST_APP_VERSION, APP_UPDATE_URL.
+  // MIN_APP_VERSION (Render) blocks older apps; "latest" is the newest published APK (or LATEST_APP_VERSION if higher).
   if (req.url === '/version') {
-    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-    res.end(JSON.stringify({
-      min: Number(process.env.MIN_APP_VERSION) || 0, latest: Number(process.env.LATEST_APP_VERSION) || 0,
-      url: process.env.APP_UPDATE_URL || 'https://nadzoruj.com/poker/',
-    }));
+    latestApk().then((info) => {
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': '*' });
+      res.end(JSON.stringify({
+        min: Number(process.env.MIN_APP_VERSION) || 0,
+        latest: Math.max(Number(process.env.LATEST_APP_VERSION) || 0, (info && info.version) || 0),
+        name: (info && info.name) || null, size: (info && info.size) || null,
+        url: process.env.APP_UPDATE_URL || 'https://nadzoruj.com/poker/',
+      }));
+    });
     return;
   }
+  if (req.url === '/poker.apk' || req.url.startsWith('/poker.apk?')) { sendApk(req, res); return; }
   if (req.url === '/health' || req.url === '/') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ ok: true, rooms: rooms.size, players: sockets.size }));
