@@ -12,7 +12,7 @@ const crypto = require('crypto');
 const PLAYER_DEFAULTS = {
   balance: 20000, rating: 1000, hands_played: 0, hands_won: 0, total_won: 0, biggest_pot: 0,
   tournaments_played: 0, tournaments_won: 0, in_play: 0, avatar: 0,
-  losses: 0, best_hand_score: 0, best_hand: null, best_hand_cards: null,
+  losses: 0, best_hand_score: 0, best_hand: null, best_hand_cards: null, daily_bonus_day: null,
 };
 
 // ------------------------------------------------------------------ JSON file store
@@ -44,6 +44,7 @@ function fileStore(file) {
       Object.assign(p, patch); save(); return clone(p);
     },
     async playersWithInPlay() { return clone(db.players.filter((p) => p.in_play > 0)); },
+    async playersBelow(balance) { return clone(db.players.filter((p) => p.balance < balance)); },
     async top(order, limit) { return clone([...db.players].sort((a, b) => b[order] - a[order]).slice(0, limit)); },
     async createSession(playerId) {
       const token = crypto.randomBytes(24).toString('hex');
@@ -108,6 +109,7 @@ function supabaseStore(url, key, fetchImpl = fetch) {
     async createPlayer(row) { return one(await req('POST', 'players', '', Object.assign({}, PLAYER_DEFAULTS, row))); },
     async updatePlayer(id, patch) { return one(await req('PATCH', 'players', `id=eq.${enc(id)}`, patch)); },
     async playersWithInPlay() { return req('GET', 'players', 'in_play=gt.0'); },
+    async playersBelow(balance) { return req('GET', 'players', `balance=lt.${Number(balance)}`); },
     async top(order, limit) { return req('GET', 'players', `order=${order}.desc&limit=${limit}`); },
     async createSession(playerId) {
       const token = crypto.randomBytes(24).toString('hex');

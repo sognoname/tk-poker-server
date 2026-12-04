@@ -3,6 +3,8 @@
 const crypto = require('crypto');
 
 const { bestHand: evalBest } = require('./evaluator');
+const DAILY_LIMIT = 10000; // 100 zł
+const DAILY_BONUS = 10000;
 const CARD_RE = /^[2-9TJQKA][shdc]$/;
 /** Validates 5-7 cards (e.g. ["Ah","Kh",...]) and returns { packed, name, cards } of the best five. */
 function bestOf(cards) {
@@ -98,6 +100,7 @@ class Accounts {
       id: p.id, nick: p.nick, avatar: p.avatar, balance: p.balance, inPlay: p.in_play, rating: p.rating, level: levelFor(p.rating),
       handsPlayed: p.hands_played, handsWon: p.hands_won, totalWon: p.total_won, biggestPot: p.biggest_pot,
       tournamentsPlayed: p.tournaments_played, tournamentsWon: p.tournaments_won, beersOwed: debts[id] || 0,
+      bestCat: (p.best_hand_score || 0) >> 20,
     };
   }
 
@@ -280,6 +283,23 @@ class Accounts {
     return { ok: true };
   }
 
+  /**
+   * Daily help at 8:00: everybody with less than 100 zł (account + chips on tables) gets +100 zł, once per day.
+   * No beer, no "lost game". Returns the ids that got it.
+   */
+  async dailyBonus(day) {
+    const got = [];
+    for (const row of await this.store.playersBelow(DAILY_LIMIT)) {
+      await this.locked(row.id, async () => {
+        const p = await this.store.player(row.id);
+        if (!p || p.daily_bonus_day === day || p.balance + (p.in_play || 0) >= DAILY_LIMIT) return;
+        await this.store.updatePlayer(p.id, { balance: p.balance + DAILY_BONUS, daily_bonus_day: day });
+        got.push(p.id);
+      });
+    }
+    return got;
+  }
+
   /** Profile photo (base64 JPEG) kept with the account, so every phone and every table sees it. */
   static validPhoto(data) { return typeof data === 'string' && data.length <= 70000 && data.startsWith('/9j/') && /^[A-Za-z0-9+/=]+$/.test(data); }
   async setPhoto(id, data) {
@@ -302,6 +322,7 @@ class Accounts {
       id: p.id, nick: p.nick, avatar: p.avatar, level: levelFor(p.rating), rating: p.rating,
       handsPlayed: p.hands_played, handsWon: p.hands_won, totalWon: p.total_won, biggestPot: p.biggest_pot,
       tournamentsPlayed: p.tournaments_played, tournamentsWon: p.tournaments_won, since: p.created_at || null,
+      bestCat: (p.best_hand_score || 0) >> 20,
       losses: p.losses || 0, bestHand: p.best_hand || null, bestHandCards: p.best_hand_cards ? p.best_hand_cards.split(' ') : [],
       photo: await this.photo(id), friend,
     };

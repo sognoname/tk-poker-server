@@ -93,7 +93,7 @@ async function refreshSeats(table) {
   const beers = await store.openDebtCounts(ids);
   for (const p of table.players()) {
     const a = rows.find((x) => x.id === p.accountId);
-    if (a) { p.level = levelFor(a.rating); p.beers = beers[a.id] || 0; }
+    if (a) { p.level = levelFor(a.rating); p.beers = beers[a.id] || 0; p.bestCat = (a.best_hand_score || 0) >> 20; }
   }
   table.changed();
 }
@@ -487,6 +487,23 @@ async function shutdown() {
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+
+// ------------------------------------------------------------------ daily +100 zł at 8:00 (Warsaw) for accounts below 100 zł
+function warsawNow() {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Warsaw', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' })
+    .formatToParts(new Date()).map((x) => [x.type, x.value]));
+  return { day: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour) };
+}
+let bonusDay = null;
+async function dailyBonusTick() {
+  const { day, hour } = warsawNow();
+  if (hour !== 8 || bonusDay === day) return;
+  bonusDay = day;
+  const ids = await accounts.dailyBonus(day);
+  if (ids.length) console.log(`Bonus dzienny ${day}: +100 zł dla ${ids.length} graczy`);
+  for (const id of ids) for (const s of online.get(id) || []) { send(s, { t: 'toast', msg: 'Dzienny bonus: +100 zł na koncie ☀️' }); sendProfile(s); }
+}
+setInterval(() => dailyBonusTick().catch((e) => { bonusDay = null; console.error('bonus', e.message); }), 60_000).unref();
 
 // heartbeat + cleanup of abandoned rooms
 setInterval(() => {

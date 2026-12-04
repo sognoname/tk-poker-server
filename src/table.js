@@ -110,6 +110,7 @@ class Table {
       disconnectedAt: 0,
       accountId: account ? account.id : null,
       level: account ? levelFor(account.rating) : null,
+      bestCat: account ? account.bestCat || 0 : 0, // best hand ever (7 kareta, 8 poker, 9 królewski) → reward frame
       beers: account ? account.beersOwed || 0 : 0,
       bought: this.tour ? 0 : this.settings.startStack, // money taken from the account for this seat
       busted: false,
@@ -716,6 +717,12 @@ class Table {
     this.revealed = true;
     this.lastResult = result;
     this.event({ e: 'showdown', result });
+    // rare hands get announced to the whole table
+    for (const i of live) {
+      const c = hands[i].score[0];
+      if (c >= 7) this.event({ e: 'chat', seat: -1, name: 'Stół', emote: null,
+        text: `${c === 9 ? '👑' : c === 8 ? '🔥' : '💎'} ${this.seats[i].name}: ${hands[i].name}!` });
+    }
     this.finishHand(DELAY.showdownToNext + 1200 * Math.max(0, result.pots.length - 1));
   }
 
@@ -840,7 +847,7 @@ class Table {
         hasCards: inHand && !h.folded,
         cards: (me && p.id === me.id && inHand) || show ? h.cards : null,
         timeBank: p.timeBank, isBot: !!p.isBot, photo: p.photoId || null, accountId: p.accountId || null,
-        level: p.level, beers: p.beers || 0, busted: !!p.busted,
+        level: p.level, bestCat: p.bestCat || 0, beers: p.beers || 0, busted: !!p.busted,
       };
     });
     let my = null;
