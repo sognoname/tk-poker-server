@@ -203,7 +203,7 @@ console.log(`Powiadomienia push: ${push.enabled ? 'włączone (Firebase)' : 'wy�
 
 const ACCOUNT_MSGS = new Set(['register', 'login', 'auth', 'logout', 'profile', 'setAvatar', 'topUp', 'leaderboard',
   'debts', 'debtPaid', 'debtConfirm', 'botBuyIn', 'botCashOut', 'botHand',
-  'friends', 'friendAdd', 'friendAccept', 'friendRemove', 'invite', 'pushToken', 'setPhoto', 'playerInfo']);
+  'friends', 'friendAdd', 'friendAccept', 'friendRemove', 'invite', 'pushToken', 'setPhoto', 'playerInfo', 'slotSpin']);
 
 /** Puts a photo on a seated player and shows it to everybody at that table. */
 function showPhoto(table, p, data) {
@@ -265,6 +265,12 @@ async function handleAccount(ws, msg) {
       if (r.error) return send(ws, { t: 'error', msg: r.error });
       for (const t of rooms.values()) { const p = t.players().find((x) => x.accountId === id); if (p && p.photo !== msg.data) showPhoto(t, p, msg.data); }
       return;
+    }
+    case 'slotSpin': {
+      const r = await accounts.slotSpin(id, Number(msg.bet));
+      if (r.error) return send(ws, { t: 'slot', error: r.error });
+      send(ws, { t: 'slot', ...r });
+      return sendProfile(ws);
     }
     case 'playerInfo': {
       const info = await accounts.playerInfo(id, String(msg.id || ''));

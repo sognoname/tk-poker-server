@@ -300,6 +300,20 @@ class Accounts {
     return got;
   }
 
+  /** One-armed bandit: the bet comes from the account, the win goes back to it. */
+  async slotSpin(id, bet) {
+    const slots = require('./slots');
+    if (!slots.BETS.includes(bet)) return { error: 'Nieprawidłowa stawka.' };
+    return this.locked(id, async () => {
+      const p = await this.store.player(id);
+      if (!p || p.balance < bet) return { error: 'Za mało środków na koncie.' };
+      const r = slots.spin();
+      const win = bet * r.mult;
+      await this.store.updatePlayer(id, { balance: p.balance - bet + win });
+      return { grid: r.grid, run: r.run, mult: r.mult, win, bet, balance: p.balance - bet + win };
+    });
+  }
+
   /** Profile photo (base64 JPEG) kept with the account, so every phone and every table sees it. */
   static validPhoto(data) { return typeof data === 'string' && data.length <= 70000 && data.startsWith('/9j/') && /^[A-Za-z0-9+/=]+$/.test(data); }
   async setPhoto(id, data) {
