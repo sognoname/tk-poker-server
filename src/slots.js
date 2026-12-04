@@ -1,5 +1,5 @@
 'use strict';
-/* One-armed bandit: 5 reels × 3 rows, pays on the middle line from the left. RTP ≈ 97 %. */
+/* One-armed bandit: 5 reels × 3 rows, up to 5 pay lines, each pays from the left. RTP ≈ 97 % on every line. */
 const crypto = require('crypto');
 
 const SYMBOLS = ['cherry', 'lemon', 'bell', 'bar', 'diamond', 'seven'];
@@ -15,6 +15,8 @@ const PAY = {
 };
 const BETS = [100, 200, 500, 1000, 2000]; // grosze: 1, 2, 5, 10, 20 zł
 const TOTAL = WEIGHTS.reduce((a, b) => a + b, 0);
+/** LINES[line][reel] = row. 1 middle, 2 top, 3 bottom, 4 "V", 5 "Λ" */
+const LINES = [[1, 1, 1, 1, 1], [0, 0, 0, 0, 0], [2, 2, 2, 2, 2], [0, 1, 2, 1, 0], [2, 1, 0, 1, 2]];
 
 function symbol(rnd) {
   let r = rnd(TOTAL);
@@ -23,15 +25,18 @@ function symbol(rnd) {
 }
 
 /** grid[reel][row] (row 1 = pay line) → { grid, mult, run, symbol } */
-function spin(rnd = (n) => crypto.randomInt(n)) {
+function spin(lines = 1, rnd = (n) => crypto.randomInt(n)) {
   const grid = Array.from({ length: 5 }, () => [symbol(rnd), symbol(rnd), symbol(rnd)]);
-  return { grid, ...evaluate(grid) };
+  const wins = [];
+  for (let l = 0; l < lines; l++) { const e = evaluate(grid, l); if (e.mult) wins.push({ line: l, run: e.run, mult: e.mult }); }
+  return { grid, wins, mult: wins.reduce((a, w) => a + w.mult, 0) };
 }
 
-function evaluate(grid) {
-  const first = grid[0][1];
+function evaluate(grid, line = 0) {
+  const rows = LINES[line];
+  const first = grid[0][rows[0]];
   let run = 1;
-  while (run < 5 && grid[run][1] === first) run++;
+  while (run < 5 && grid[run][rows[run]] === first) run++;
   const mult = PAY[SYMBOLS[first]][run] || 0;
   return { mult, run: mult ? run : 0, symbol: first };
 }
@@ -46,4 +51,4 @@ function rtp() {
   return r;
 }
 
-module.exports = { SYMBOLS, WEIGHTS, PAY, BETS, spin, evaluate, rtp };
+module.exports = { SYMBOLS, WEIGHTS, PAY, BETS, LINES, spin, evaluate, rtp };

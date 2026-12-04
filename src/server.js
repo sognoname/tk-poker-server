@@ -267,7 +267,7 @@ async function handleAccount(ws, msg) {
       return;
     }
     case 'slotSpin': {
-      const r = await accounts.slotSpin(id, Number(msg.bet));
+      const r = await accounts.slotSpin(id, Number(msg.bet), msg.lines === undefined ? 1 : Number(msg.lines));
       if (r.error) return send(ws, { t: 'slot', error: r.error });
       send(ws, { t: 'slot', ...r });
       return sendProfile(ws);

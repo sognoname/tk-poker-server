@@ -301,16 +301,18 @@ class Accounts {
   }
 
   /** One-armed bandit: the bet comes from the account, the win goes back to it. */
-  async slotSpin(id, bet) {
+  async slotSpin(id, bet, lines = 1) {
     const slots = require('./slots');
     if (!slots.BETS.includes(bet)) return { error: 'Nieprawidłowa stawka.' };
+    if (!Number.isInteger(lines) || lines < 1 || lines > slots.LINES.length) return { error: 'Nieprawidłowa liczba linii.' };
+    const cost = bet * lines; // the stake is per line
     return this.locked(id, async () => {
       const p = await this.store.player(id);
-      if (!p || p.balance < bet) return { error: 'Za mało środków na koncie.' };
-      const r = slots.spin();
+      if (!p || p.balance < cost) return { error: 'Za mało środków na koncie.' };
+      const r = slots.spin(lines);
       const win = bet * r.mult;
-      await this.store.updatePlayer(id, { balance: p.balance - bet + win });
-      return { grid: r.grid, run: r.run, mult: r.mult, win, bet, balance: p.balance - bet + win };
+      await this.store.updatePlayer(id, { balance: p.balance - cost + win });
+      return { grid: r.grid, wins: r.wins, mult: r.mult, win, bet, lines, balance: p.balance - cost + win };
     });
   }
 
