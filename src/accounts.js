@@ -2,6 +2,16 @@
 /* Accounts, balance, rating/levels, leaderboard, beer top-ups and debts. Amounts are grosze (1 zł = 100). */
 const crypto = require('crypto');
 
+const { bestHand: evalBest } = require('./evaluator');
+const CARD_RE = /^[2-9TJQKA][shdc]$/;
+/** Validates 5-7 cards (e.g. ["Ah","Kh",...]) and returns { packed, name, cards } of the best five. */
+function bestOf(cards) {
+  if (!Array.isArray(cards) || cards.length < 5 || cards.length > 7 || !cards.every((c) => CARD_RE.test(c)) || new Set(cards).size !== cards.length) return null;
+  const b = evalBest(cards);
+  const packed = [0, 1, 2, 3, 4, 5].reduce((n, i) => n * 16 + (b.score[i] || 0), 0);
+  return { packed, name: b.name, cards: b.cards };
+}
+
 const TOP_UP = 10000;          // 100 zł
 const TOP_UP_ITEM = 'piwo dla ekipy';
 
@@ -130,7 +140,8 @@ class Accounts {
   async topUp(id) {
     return this.locked(id, async () => {
       const p = await this.store.player(id);
-      await this.store.updatePlayer(id, { balance: p.balance + TOP_UP });
+      // ran out of money and had to top up = a lost game in the statistics
+      await this.store.updatePlayer(id, { balance: p.balance + TOP_UP, losses: (p.losses || 0) + 1 });
       // +100 zł costs a beer for the game's creator (CREATOR_NICK, default "Tomek") – he sees it in "Kto mi wisi"
       const creator = await this.store.playerByNick(process.env.CREATOR_NICK || 'Tomek');
       if (creator && creator.id !== id) {
@@ -157,10 +168,16 @@ class Accounts {
       const delta = h.won || h.involved ? handDelta(rating[h.id], oppAvg, h.won, h.ratingWeight) : 0;
       await this.locked(h.id, async () => {
         const p = await this.store.player(h.id);
-        await this.store.updatePlayer(h.id, {
+        const upd = {
           rating: Math.max(100, p.rating + delta), hands_played: p.hands_played + 1,
           hands_won: p.hands_won + (h.won ? 1 : 0), biggest_pot: Math.max(p.biggest_pot, h.won ? h.pot : 0),
-        });
+        };
+        // busted (all chips gone, has to buy in again) counts as a lost game – also against bots
+        if (h.bust) upd.losses = (p.losses || 0) + 1;
+        // best hand ever shown down
+        const best = bestOf(h.best);
+        if (best && best.packed > (p.best_hand_score || 0)) Object.assign(upd, { best_hand_score: best.packed, best_hand: best.name, best_hand_cards: best.cards.join(' ') });
+        await this.store.updatePlayer(h.id, upd);
       });
     }
   }
@@ -285,6 +302,7 @@ class Accounts {
       id: p.id, nick: p.nick, avatar: p.avatar, level: levelFor(p.rating), rating: p.rating,
       handsPlayed: p.hands_played, handsWon: p.hands_won, totalWon: p.total_won, biggestPot: p.biggest_pot,
       tournamentsPlayed: p.tournaments_played, tournamentsWon: p.tournaments_won, since: p.created_at || null,
+      losses: p.losses || 0, bestHand: p.best_hand || null, bestHandCards: p.best_hand_cards ? p.best_hand_cards.split(' ') : [],
       photo: await this.photo(id), friend,
     };
   }

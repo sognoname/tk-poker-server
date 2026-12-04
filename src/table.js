@@ -767,6 +767,8 @@ class Table {
         won: winners.has(i),
         involved: showdown.has(i) || h.total >= bb * 4,
         pot: winners.has(i) ? p.stack - h.startStack + h.total : 0,
+        best: (this.lastResult.hands || []).find((x) => x.seat === i)?.best || null,
+        bust: !this.tour && p.stack === 0,
         ratingWeight: humans >= 2 ? 1 : 0.25, // games against bots count only a little
       });
     }

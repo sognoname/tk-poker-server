@@ -348,7 +348,7 @@ async function handleAccount(ws, msg) {
       // app closed → notification on the phone; tapping it opens the game at this table
       const sent = await push.send(friendId, `${ws.nick} zaprasza Cię do gry! 🃏`,
         t.tour ? `Turniej o: ${t.tour.item} · stół ${t.id}` : `Stół ${t.id} · graczy ${t.players().length}/6`,
-        { type: 'invite', room: t.id, from: ws.nick, fromId: id, item: inv.item || '', sb: inv.sb, bb: inv.bb, players: inv.players });
+        { type: 'invite', room: t.id, from: ws.nick, fromId: id, item: inv.item || '', sb: inv.sb, bb: inv.bb, players: inv.players }, true);
       return send(ws, sent ? { t: 'toast', msg: 'Znajomy nie ma otwartej gry – wysłano powiadomienie na telefon 📲' }
         : { t: 'error', msg: 'Ten znajomy nie ma teraz otwartej gry, a powiadomienia ma wyłączone.' });
     }
@@ -358,7 +358,8 @@ async function handleAccount(ws, msg) {
       return;
     }
     case 'botHand': {
-      await accounts.recordHand([{ id, won: !!msg.won, involved: !!msg.involved, pot: clampInt(msg.pot, 0, 1e9, 0), ratingWeight: 0.25 }]);
+      await accounts.recordHand([{ id, won: !!msg.won, involved: !!msg.involved, pot: clampInt(msg.pot, 0, 1e9, 0), ratingWeight: 0.25,
+        bust: !!msg.bust, best: Array.isArray(msg.best) ? msg.best.map(String) : null }]);
       return;
     }
   }

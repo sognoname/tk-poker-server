@@ -55,7 +55,8 @@ function createPush(store, fetchImpl = fetch, account = loadAccount()) {
   }
 
   /** Sends to every phone of the player. data values must be strings. Returns how many phones got it. */
-  async function send(playerId, title, body, data = {}) {
+  /** dataOnly: the app builds the notification itself (needed for the "Dołącz" button on invitations). */
+  async function send(playerId, title, body, data = {}, dataOnly = false) {
     if (!account) return 0;
     const tokens = await store.pushTokens(playerId);
     if (!tokens.length) return 0;
@@ -65,7 +66,11 @@ function createPush(store, fetchImpl = fetch, account = loadAccount()) {
       const res = await fetchImpl(`https://fcm.googleapis.com/v1/projects/${account.project_id}/messages:send`, {
         method: 'POST', headers: { Authorization: `Bearer ${at}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          message: {
+          message: dataOnly ? {
+            token: t,
+            data: Object.fromEntries(Object.entries({ ...data, title, body }).map(([k, v]) => [k, String(v)])),
+            android: { priority: 'high', ttl: '3600s' },
+          } : {
             token: t,
             notification: { title, body },
             data: Object.fromEntries(Object.entries(data).map(([k, v]) => [k, String(v)])),
