@@ -1,17 +1,17 @@
 'use strict';
-/* One-armed bandit: 5 reels × 3 rows, up to 5 pay lines, each pays from the left. RTP ≈ 97 % on every line. */
+/* One-armed bandit: 5 reels × 3 rows, up to 5 pay lines. A line pays for 3+ identical symbols next to each other anywhere on it. RTP ≈ 94 %. */
 const crypto = require('crypto');
 
 const SYMBOLS = ['cherry', 'lemon', 'bell', 'bar', 'diamond', 'seven'];
 const WEIGHTS = [30, 26, 18, 12, 9, 8];
-/** PAY[symbol][run of the same symbol from the left on the middle line] = multiplier of the bet */
+/** PAY[symbol][run of the same symbol next to each other on a line] = multiplier of the bet */
 const PAY = {
-  cherry: { 1: 1, 2: 3, 3: 6, 4: 12, 5: 30 },
-  lemon: { 3: 6, 4: 15, 5: 50 },
-  bell: { 3: 10, 4: 30, 5: 100 },
-  bar: { 3: 20, 4: 60, 5: 200 },
-  diamond: { 3: 30, 4: 100, 5: 400 },
-  seven: { 3: 60, 4: 250, 5: 1000 },
+  cherry: { 3: 3, 4: 12, 5: 40 },
+  lemon: { 3: 4, 4: 15, 5: 60 },
+  bell: { 3: 6, 4: 30, 5: 120 },
+  bar: { 3: 10, 4: 60, 5: 250 },
+  diamond: { 3: 20, 4: 100, 5: 500 },
+  seven: { 3: 30, 4: 200, 5: 1000 },
 };
 const BETS = [100, 200, 500, 1000, 2000]; // grosze: 1, 2, 5, 10, 20 zł
 const TOTAL = WEIGHTS.reduce((a, b) => a + b, 0);
@@ -28,26 +28,34 @@ function symbol(rnd) {
 function spin(lines = 1, rnd = (n) => crypto.randomInt(n)) {
   const grid = Array.from({ length: 5 }, () => [symbol(rnd), symbol(rnd), symbol(rnd)]);
   const wins = [];
-  for (let l = 0; l < lines; l++) { const e = evaluate(grid, l); if (e.mult) wins.push({ line: l, run: e.run, mult: e.mult }); }
+  for (let l = 0; l < lines; l++) { const e = evaluate(grid, l); if (e.mult) wins.push({ line: l, start: e.start, run: e.run, mult: e.mult }); }
   return { grid, wins, mult: wins.reduce((a, w) => a + w.mult, 0) };
 }
 
+/** best run of identical neighbours anywhere on the line → { mult, start, run, symbol } */
 function evaluate(grid, line = 0) {
   const rows = LINES[line];
-  const first = grid[0][rows[0]];
-  let run = 1;
-  while (run < 5 && grid[run][rows[run]] === first) run++;
-  const mult = PAY[SYMBOLS[first]][run] || 0;
-  return { mult, run: mult ? run : 0, symbol: first };
+  const at = (i) => grid[i][rows[i]];
+  let best = { mult: 0, start: 0, run: 0, symbol: at(0) };
+  for (let i = 0; i < 5;) {
+    let j = i + 1;
+    while (j < 5 && at(j) === at(i)) j++;
+    const mult = PAY[SYMBOLS[at(i)]][j - i] || 0;
+    if (mult > best.mult) best = { mult, start: i, run: j - i, symbol: at(i) };
+    i = j;
+  }
+  return best;
 }
 
-/** exact return to player of the pay table */
+/** exact return to player of one line (all 6^5 outcomes) */
 function rtp() {
   let r = 0;
-  WEIGHTS.forEach((w, i) => {
-    const p = w / TOTAL;
-    for (const [n, m] of Object.entries(PAY[SYMBOLS[i]])) r += p ** n * (Number(n) < 5 ? 1 - p : 1) * m;
-  });
+  const g = [0, 0, 0, 0, 0];
+  const walk = (i, p) => {
+    if (i === 5) { r += p * evaluate(g.map((s) => [s, s, s])).mult; return; }
+    for (let s = 0; s < SYMBOLS.length; s++) { g[i] = s; walk(i + 1, p * WEIGHTS[s] / TOTAL); }
+  };
+  walk(0, 1);
   return r;
 }
 
