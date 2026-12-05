@@ -216,7 +216,14 @@ function showPhoto(table, p, data) {
 // ------------------------------------------------------------------ presence (who is online, who sits where)
 const online = new Map(); // accountId → Set<ws>
 function setAccount(ws, id) {
-  if (ws.accountId && online.has(ws.accountId)) { online.get(ws.accountId).delete(ws); if (!online.get(ws.accountId).size) online.delete(ws.accountId); }
+  if (ws.accountId && online.has(ws.accountId)) {
+    online.get(ws.accountId).delete(ws);
+    if (!online.get(ws.accountId).size) {
+      online.delete(ws.accountId);
+      // "był 3 godz. temu" on friends' lists
+      accounts.store.updatePlayer(ws.accountId, { last_seen: new Date().toISOString() }).catch(() => {});
+    }
+  }
   ws.accountId = id;
   if (id) { if (!online.has(id)) online.set(id, new Set()); online.get(id).add(ws); }
 }
@@ -226,7 +233,7 @@ function roomOf(accountId) {
 }
 function presence(accountId) {
   const t = roomOf(accountId);
-  return { online: online.has(accountId), room: t ? t.id : null };
+  return { online: online.has(accountId), room: t ? t.id : null, sb: t ? t.settings.smallBlind : 0, bb: t ? t.settings.bigBlind : 0 };
 }
 function pushTo(accountId, msg) { for (const s of online.get(accountId) || []) send(s, msg); }
 async function pushFriends(accountId) {

@@ -255,11 +255,15 @@ class Accounts {
     const links = await this.store.friendLinks(id);
     const other = (l) => (l.from_id === id ? l.to_id : l.from_id);
     const people = Object.fromEntries((await this.store.players([...new Set(links.map(other))])).map((p) => [p.id, p]));
+    const withPhoto = new Set((await this.store.photosOf(Object.keys(people), false).catch(() => [])).map((r) => r.player_id));
     const view = (l) => {
       const p = people[other(l)];
       if (!p) return null;
       const pr = presence(p.id);
-      return { linkId: l.id, id: p.id, nick: p.nick, avatar: p.avatar, level: levelFor(p.rating), online: pr.online, room: pr.room };
+      return {
+        linkId: l.id, id: p.id, nick: p.nick, avatar: p.avatar, level: levelFor(p.rating), online: pr.online, room: pr.room,
+        sb: pr.sb || 0, bb: pr.bb || 0, lastSeen: p.last_seen || null, hasPhoto: withPhoto.has(p.id),
+      };
     };
     const byNick = (a, b) => (b.online - a.online) || a.nick.localeCompare(b.nick, 'pl');
     return {

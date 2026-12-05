@@ -13,7 +13,7 @@ const PLAYER_DEFAULTS = {
   balance: 20000, rating: 1000, hands_played: 0, hands_won: 0, total_won: 0, biggest_pot: 0,
   tournaments_played: 0, tournaments_won: 0, in_play: 0, avatar: 0,
   losses: 0, best_hand_score: 0, best_hand: null, best_hand_cards: null, daily_bonus_day: null,
-  slot_spins: 0, slot_wins: 0, slot_staked: 0, slot_paid: 0, slot_best: 0,
+  slot_spins: 0, slot_wins: 0, slot_staked: 0, slot_paid: 0, slot_best: 0, last_seen: null,
 };
 
 // ------------------------------------------------------------------ JSON file store
