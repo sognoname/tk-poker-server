@@ -279,8 +279,7 @@ async function handleAccount(ws, msg) {
     }
     case 'topUp': {
       const r = await accounts.topUp(id);
-      send(ws, { t: 'toast', msg: r.beer ? `+100 zł na koncie 💰 – stawiasz piwo 🍺 dla ${r.beer}` : '+100 zł na koncie 💰' });
-      if (r.creatorId) pushTo(r.creatorId, { t: 'toast', msg: `🍺 ${r.from} doładował konto – wisi Ci piwo!` });
+      send(ws, { t: 'toast', msg: '+100 zł na koncie 💰' });
       return sendProfile(ws);
     }
     case 'leaderboard': {
@@ -316,7 +315,7 @@ async function handleAccount(ws, msg) {
       send(ws, { t: 'toast', msg: r.accepted ? `${r.other.nick} jest teraz Twoim znajomym 🤝` : `Wysłano zaproszenie do ${r.other.nick}` });
       if (!r.accepted) {
         pushTo(r.other.id, { t: 'toast', msg: `${ws.nick} chce dodać Cię do znajomych – zajrzyj do Znajomych` });
-        if (!online.has(r.other.id)) push.send(r.other.id, 'Nowy znajomy?', `${ws.nick} chce dodać Cię do znajomych w TK Poker`, { type: 'friend' });
+        if (!online.has(r.other.id)) push.send(r.other.id, 'Nowy znajomy?', `${ws.nick} chce dodać Cię do znajomych w Arrow Poker`, { type: 'friend' });
       }
       await pushFriends(r.other.id);
       return pushFriends(id);

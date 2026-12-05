@@ -150,12 +150,7 @@ class Accounts {
       const p = await this.store.player(id);
       // ran out of money and had to top up = a lost game in the statistics
       await this.store.updatePlayer(id, { balance: p.balance + TOP_UP, losses: (p.losses || 0) + 1 });
-      // +100 zł costs a beer for the game's creator (CREATOR_NICK, default "Tomek") – he sees it in "Kto mi wisi"
-      const creator = await this.store.playerByNick(process.env.CREATOR_NICK || 'Tomek');
-      if (creator && creator.id !== id) {
-        await this.store.addDebt({ debtor_id: id, creditor_id: creator.id, item: 'piwo', reason: `Doładowanie +${TOP_UP / 100} zł – piwo dla twórcy gry` });
-        return { ok: true, beer: creator.nick, creatorId: creator.id, from: p.nick };
-      }
+      // (until 1.24 this cost a beer for the game's creator – switched off)
       return { ok: true };
     });
   }
