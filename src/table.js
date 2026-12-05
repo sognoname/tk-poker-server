@@ -137,6 +137,54 @@ class Table {
     return best;
   }
 
+  /**
+   * Between hands: move the bots so everybody sits evenly round the table (people never move).
+   * Ideal spots are every MAX_SEATS/n seats starting from the first person; each person takes the nearest
+   * spot, the bots fill the rest (nearest free seat to each remaining spot).
+   */
+  spreadBots() {
+    const all = this.players();
+    const n = all.length;
+    const bots = all.filter((p) => p.isBot);
+    if (n < 2 || n >= MAX_SEATS || !bots.length) return;
+    const people = all.filter((p) => !p.isBot);
+    const anchor = people.length ? people[0].seat : all[0].seat;
+    const dist = (a, b) => { const d = Math.abs(a - b) % MAX_SEATS; return Math.min(d, MAX_SEATS - d); };
+    let spots = Array.from({ length: n }, (_, k) => (anchor + Math.round((k * MAX_SEATS) / n)) % MAX_SEATS);
+    for (const p of people) {
+      if (!spots.length) break;
+      let bi = 0;
+      spots.forEach((sp, i) => { if (dist(sp, p.seat) < dist(spots[bi], p.seat)) bi = i; });
+      spots.splice(bi, 1);
+    }
+    const peopleSeats = new Set(people.map((p) => p.seat));
+    const used = new Set(peopleSeats);
+    const targets = [];
+    for (const sp of spots) {
+      let best = -1;
+      for (let i = 0; i < MAX_SEATS; i++) {
+        if (used.has(i)) continue;
+        if (best < 0 || dist(i, sp) < dist(best, sp)) best = i;
+      }
+      if (best < 0) return;
+      used.add(best); targets.push(best);
+    }
+    // give each bot the target closest to where it sits (bots already in place stay)
+    const left = [...bots];
+    const plan = new Map();
+    for (const t of targets.sort((x, y) => x - y)) {
+      let bi = 0;
+      left.forEach((b, i) => { if (dist(b.seat, t) < dist(left[bi].seat, t)) bi = i; });
+      plan.set(left[bi], t); left.splice(bi, 1);
+    }
+    if ([...plan].every(([b, t]) => b.seat === t)) return;
+    const dealerBot = bots.find((b) => b.seat === this.dealer);
+    for (const b of bots) this.seats[b.seat] = null;
+    for (const [b, t] of plan) { b.seat = t; this.seats[t] = b; }
+    if (dealerBot) this.dealer = dealerBot.seat;
+    this.changed();
+  }
+
   addBot() {
     if (MAX_SEATS - this.players().length <= FREE_FOR_FRIENDS) return `Zostaw ${FREE_FOR_FRIENDS} wolne miejsca dla znajomych.`;
     const seat = this.freeSeat();
@@ -360,6 +408,7 @@ class Table {
       }
     }
     if (this.tour && this.tour.finished) { this.phase = 'finished'; this.changed(); return; }
+    this.spreadBots();
     if (this.blindsEvery) {
       const lv = Math.min(BLIND_STEPS.length - 1, Math.floor(this.handNo / this.blindsEvery));
       if (lv !== this.blindLevel) {
