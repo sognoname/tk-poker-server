@@ -47,6 +47,8 @@ function fileStore(file) {
     async playersWithInPlay() { return clone(db.players.filter((p) => p.in_play > 0)); },
     async playersBelow(balance) { return clone(db.players.filter((p) => p.balance < balance)); },
     async top(order, limit) { return clone([...db.players].sort((a, b) => b[order] - a[order]).slice(0, limit)); },
+    async countAbove(order, value) { return db.players.filter((p) => p[order] > value).length; },
+    async photosOf(ids, withData) { return db.photos.filter((r) => ids.includes(r.player_id)).map((r) => (withData ? { player_id: r.player_id, data: r.data } : { player_id: r.player_id })); },
     async createSession(playerId) {
       const token = crypto.randomBytes(24).toString('hex');
       db.sessions.push({ token, player_id: playerId, created_at: new Date().toISOString() }); save(); return token;
@@ -112,6 +114,11 @@ function supabaseStore(url, key, fetchImpl = fetch) {
     async playersWithInPlay() { return req('GET', 'players', 'in_play=gt.0'); },
     async playersBelow(balance) { return req('GET', 'players', `balance=lt.${Number(balance)}`); },
     async top(order, limit) { return req('GET', 'players', `order=${order}.desc&limit=${limit}`); },
+    async countAbove(order, value) { return (await req('GET', 'players', `select=id&${order}=gt.${Number(value)}`)).length; },
+    async photosOf(ids, withData) {
+      if (!ids.length) return [];
+      return req('GET', 'photos', `select=player_id${withData ? ',data' : ''}&player_id=in.(${ids.map(enc).join(',')})`);
+    },
     async createSession(playerId) {
       const token = crypto.randomBytes(24).toString('hex');
       await req('POST', 'sessions', '', { token, player_id: playerId }); return token;

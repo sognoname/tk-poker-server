@@ -206,15 +206,29 @@ class Accounts {
   }
 
   // ------------------------------------------------------------ leaderboard
-  async leaderboard(kind) {
+  /** Top 50 (+ my own row with my real place when I am further down). Photos are sent separately on request. */
+  async leaderboard(kind, meId) {
     const order = kind === 'winnings' ? 'total_won' : kind === 'tournaments' ? 'tournaments_won' : 'rating';
     const rows = await this.store.top(order, 50);
-    const debts = await this.store.openDebtCounts(rows.map((r) => r.id));
-    return rows.map((p, i) => ({
-      place: i + 1, id: p.id, nick: p.nick, avatar: p.avatar, rating: p.rating, level: levelFor(p.rating),
+    const withPhoto = new Set((await this.store.photosOf(rows.map((r) => r.id).concat(meId ? [meId] : []), false).catch(() => [])).map((r) => r.player_id));
+    const row = (p, place) => ({
+      place, id: p.id, nick: p.nick, avatar: p.avatar, rating: p.rating, level: levelFor(p.rating),
       totalWon: p.total_won, handsWon: p.hands_won, handsPlayed: p.hands_played,
-      tournamentsWon: p.tournaments_won, beersOwed: debts[p.id] || 0,
-    }));
+      tournamentsWon: p.tournaments_won, beersOwed: 0, hasPhoto: withPhoto.has(p.id),
+    });
+    const out = rows.map((p, i) => row(p, i + 1));
+    let mine = null;
+    if (meId && !rows.some((r) => r.id === meId)) {
+      const me = await this.store.player(meId);
+      if (me) mine = row(me, (await this.store.countAbove(order, me[order])) + 1);
+    }
+    return { rows: out, mine };
+  }
+
+  /** photos of several players at once (ranking): [{ id, data }] */
+  async photos(ids) {
+    const list = (ids || []).filter((x) => typeof x === 'string').slice(0, 60);
+    return (await this.store.photosOf(list, true).catch(() => [])).map((r) => ({ id: r.player_id, data: r.data }));
   }
 
   // ------------------------------------------------------------ debts

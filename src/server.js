@@ -201,7 +201,7 @@ function handle(ws, msg) {
 const push = require('./push').createPush(store);
 console.log(`Powiadomienia push: ${push.enabled ? 'włączone (Firebase)' : 'wyłączone (brak FIREBASE_SERVICE_ACCOUNT)'}`);
 
-const ACCOUNT_MSGS = new Set(['register', 'login', 'auth', 'logout', 'profile', 'setAvatar', 'topUp', 'leaderboard',
+const ACCOUNT_MSGS = new Set(['register', 'login', 'auth', 'logout', 'profile', 'setAvatar', 'topUp', 'leaderboard', 'photos',
   'debts', 'debtPaid', 'debtConfirm', 'botBuyIn', 'botCashOut', 'botHand',
   'friends', 'friendAdd', 'friendAccept', 'friendRemove', 'invite', 'pushToken', 'setPhoto', 'playerInfo', 'slotSpin']);
 
@@ -284,7 +284,11 @@ async function handleAccount(ws, msg) {
     }
     case 'leaderboard': {
       const kind = ['rating', 'winnings', 'tournaments'].includes(msg.kind) ? msg.kind : 'rating';
-      return send(ws, { t: 'leaderboard', kind, rows: await accounts.leaderboard(kind) });
+      const lb = await accounts.leaderboard(kind, id);
+      return send(ws, { t: 'leaderboard', kind, rows: lb.rows, mine: lb.mine });
+    }
+    case 'photos': {
+      return send(ws, { t: 'photos', items: await accounts.photos(msg.ids) });
     }
     case 'debts': return send(ws, { t: 'debts', ...(await accounts.debts(id)) });
     case 'debtPaid':
