@@ -261,6 +261,10 @@ class Table {
     // nobody (human) left: the bots go too; a permanent table goes back to its starting state
     if (!this.players().some((x) => !x.isBot)) {
       for (const b of this.players()) { this.seats[b.seat] = null; this.event({ e: 'leave', seat: b.seat, name: b.name }); }
+      // the hand that was running has nobody left: stop it, so no bot timer acts for an empty seat
+      clearTimeout(this.timer); clearTimeout(this.flowTimer); this.timer = null; this.flowTimer = null;
+      this.toAct = -1; this.hs = {}; this.board = [];
+      if (this.phase !== 'waiting') this.phase = 'waiting';
       if (this.permanent) this.resetEmpty();
     }
     this.changed();
@@ -553,6 +557,7 @@ class Table {
     if (this.paused) return 'Gra jest wstrzymana – przerwa.';
     const p = this.seats[seat];
     const h = this.hs[seat];
+    if (!p || !h) return 'Tego gracza nie ma już przy stole.'; // the seat was emptied while a timer was still waiting
     const toCall = this.currentBet - h.bet;
 
     if (action === 'allin') {
