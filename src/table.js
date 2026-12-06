@@ -4,9 +4,9 @@ const { newDeck, shuffle } = require('./cards');
 const { bestHand, compare } = require('./evaluator');
 const bot = require('./bot');
 
-const MAX_SEATS = 10;
+const MAX_SEATS = 9; // the tenth place (top of the table) belongs to the croupier
 /** bots never take the last seats – there's always room for friends to join */
-const FREE_FOR_FRIENDS = 3;
+const FREE_FOR_FRIENDS = 2;
 const TOUR_LEVELS = [[10, 20], [15, 30], [25, 50], [50, 100], [75, 150], [100, 200], [150, 300], [200, 400], [300, 600],
   [400, 800], [600, 1200], [1000, 2000], [1500, 3000], [2500, 5000], [5000, 10000]];
 const TOUR_STACK = 1500;
