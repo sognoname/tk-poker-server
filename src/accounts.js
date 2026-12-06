@@ -117,7 +117,7 @@ class Accounts {
     return this.locked(id, async () => {
       const p = await this.store.player(id);
       if (!p) return { error: 'Brak konta.' };
-      if (p.balance < amount) return { error: `Za mało środków na koncie (${(p.balance / 100).toFixed(2).replace('.', ',')} zł). Doładuj konto.` };
+      if (p.balance < amount) return { error: `Za mało żetonów na koncie (${(p.balance / 100).toFixed(2).replace('.', ',')}). Doładuj konto.` };
       await this.store.updatePlayer(id, { balance: p.balance - amount, in_play: p.in_play + amount });
       return { ok: true };
     });

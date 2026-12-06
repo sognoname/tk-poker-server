@@ -286,7 +286,7 @@ async function handleAccount(ws, msg) {
     }
     case 'topUp': {
       const r = await accounts.topUp(id);
-      send(ws, { t: 'toast', msg: '+100 zł na koncie 💰' });
+      send(ws, { t: 'toast', msg: '+100 żetonów na koncie 💰' });
       return sendProfile(ws);
     }
     case 'leaderboard': {
@@ -523,7 +523,7 @@ async function dailyBonusTick() {
   bonusDay = day;
   const ids = await accounts.dailyBonus(day);
   if (ids.length) console.log(`Bonus dzienny ${day}: +100 zł dla ${ids.length} graczy`);
-  for (const id of ids) for (const s of online.get(id) || []) { send(s, { t: 'toast', msg: 'Dzienny bonus: +100 zł na koncie ☀️' }); sendProfile(s); }
+  for (const id of ids) for (const s of online.get(id) || []) { send(s, { t: 'toast', msg: 'Dzienny bonus: +100 żetonów na koncie ☀️' }); sendProfile(s); }
 }
 setInterval(() => dailyBonusTick().catch((e) => { bonusDay = null; console.error('bonus', e.message); }), 60_000).unref();
 
