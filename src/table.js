@@ -77,6 +77,8 @@ class Table {
     if (this.tour) { this.settings.smallBlind = TOUR_LEVELS[0][0]; this.settings.bigBlind = TOUR_LEVELS[0][1]; this.settings.startStack = TOUR_STACK; }
     // permanent public tables (always open, reset when the last person leaves) and rising cash stakes
     this.permanent = !!this.settings.permanent;
+    // how many players a public table keeps (people + computer players); never the full nine, so a newcomer always finds a chair
+    this.size = Math.max(2, Math.min(MAX_SEATS - 1, Number(this.settings.size) || BOT_COMPANY + 1));
     this.name = this.settings.name || null;
     this.blindsEvery = this.tour ? 0 : (this.settings.blindsEvery || 0);
     this.baseBlinds = [this.settings.smallBlind, this.settings.bigBlind];
@@ -98,7 +100,7 @@ class Table {
       const twin = this.players().find((p) => p.isBot && p.name.toLowerCase() === clean.toLowerCase());
       const humans = this.players().filter((p) => !p.isBot && !p.leaving).length + 1;
       const bots = this.players().filter((p) => p.isBot && !p.leaving);
-      if (bots.length > Math.max(0, BOT_COMPANY + 1 - humans)) {
+      if (bots.length > Math.max(0, this.size - humans)) {
         const b = (twin && this.botIdle(twin) ? twin : null) || bots.find((x) => this.botIdle(x)) || twin || bots[0];
         if (this.botIdle(b)) { seat = b.seat; this.removePlayer(b); } else b.leaving = true; // busy in a hand: goes when it ends
       }
@@ -148,13 +150,17 @@ class Table {
   botIdle(b) { const h = this.hs[b.seat]; return !this.isHandRunning() || !h || h.folded; }
 
   /**
-   * Public table: one person always has six computer players for company; every further person takes the place of one of them
-   * (1 person + 6 bots, 2 + 5, … from 7 people up no bots). With nobody at the table there are no bots either.
+   * Public table: always `size` players. Computer players fill it up and play among themselves when nobody else is there;
+   * every person who sits down takes the place of one of them (size 6: 6 bots → 1 person + 5 bots → 2 + 4 …).
    */
   syncBots() {
-    if (!this.permanent || this.tour) return;
+    if (!this.permanent || this.tour || this.syncing) return;
+    this.syncing = true;
+    try { this.syncBotsNow(); } finally { this.syncing = false; }
+  }
+  syncBotsNow() {
     const humans = this.players().filter((p) => !p.isBot && !p.leaving).length;
-    const target = humans ? Math.max(0, BOT_COMPANY + 1 - humans) : 0;
+    const target = Math.max(0, this.size - humans);
     const bots = this.players().filter((p) => p.isBot && !p.leaving);
     let n = bots.length;
     for (const b of bots.slice().sort((x, y) => (this.botIdle(y) ? 1 : 0) - (this.botIdle(x) ? 1 : 0))) {
@@ -298,15 +304,19 @@ class Table {
       this.hostId = next ? next.id : null;
       if (next && !this.permanent) this.event({ e: 'chat', seat: -1, name: 'Stół', text: `${next.name} jest teraz gospodarzem stołu ★`, emote: null });
     }
-    // nobody (human) left: the bots go too; a permanent table goes back to its starting state
-    if (!this.players().some((x) => !x.isBot)) {
+    if (this.permanent && !this.tour) {
+      // public table: the computer players stay and play on; one of them takes the free chair
+      if (!p.isBot) this.syncBots();
+      this.maybeStartHand();
+    } else if (!this.players().some((x) => !x.isBot)) {
+      // nobody (human) left: the bots go too
       for (const b of this.players()) { this.seats[b.seat] = null; this.event({ e: 'leave', seat: b.seat, name: b.name }); }
       // the hand that was running has nobody left: stop it, so no bot timer acts for an empty seat
       clearTimeout(this.timer); clearTimeout(this.flowTimer); this.timer = null; this.flowTimer = null;
       this.toAct = -1; this.hs = {}; this.board = [];
       if (this.phase !== 'waiting') this.phase = 'waiting';
       if (this.permanent) this.resetEmpty();
-    } else if (this.permanent && !p.isBot) this.syncBots(); // a person left: a computer player takes the free place
+    }
     this.changed();
   }
 
@@ -453,6 +463,10 @@ class Table {
     }
     if (this.tour && this.tour.finished) { this.phase = 'finished'; this.changed(); return; }
     this.syncBots();
+    // bots alone at a public table: nobody's stack grows without end
+    if (this.permanent && !this.tour && !this.players().some((p) => !p.isBot)) {
+      for (const b of this.players()) if (b.stack > 3 * this.settings.startStack) b.stack = this.settings.startStack;
+    }
     this.spreadBots();
     if (this.blindsEvery) {
       const lv = Math.min(BLIND_STEPS.length - 1, Math.floor(this.handNo / this.blindsEvery));

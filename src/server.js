@@ -65,7 +65,7 @@ function createTable(settings, fixedCode = null) {
   const item = settings.tournament && String(settings.tournament.item || '').trim().slice(0, 40);
   if (settings.tournament) s.tournament = { item: item || null, handsPerLevel: clampInt(settings.tournament.handsPerLevel, 3, 20, 6) };
   else if (settings.blindsEvery) s.blindsEvery = clampInt(settings.blindsEvery, 2, 50, 10);
-  if (fixedCode) { s.permanent = true; s.name = String(settings.name || fixedCode); }
+  if (fixedCode) { s.permanent = true; s.name = String(settings.name || fixedCode); s.size = clampInt(settings.size, 2, 8, 7); }
   const code = fixedCode || newCode();
   const t = new Table(code, s, pushState, pushEvent);
   t.onHandResult = (table, entries) => {
@@ -620,7 +620,9 @@ const STAKES = [
   { smallBlind: 500, bigBlind: 1000, startStack: 20000 },
   { smallBlind: 2500, bigBlind: 5000, startStack: 100000 },
 ];
-const PERMANENT = [0, 0, 0, 0, 1, 1, 1, 2, 2, 2].map((k, i) => ({ code: `STOL${i + 1}`, name: `Stół ${i + 1}`, ...STAKES[k] }));
+// how many players each table keeps: a full ring, a duel or a big table – computer players fill it and play among themselves
+const SIZES = [6, 2, 8, 6, 6, 2, 8, 6, 2, 8];
+const PERMANENT = [0, 0, 0, 0, 1, 1, 1, 2, 2, 2].map((k, i) => ({ code: `STOL${i + 1}`, name: `Stół ${i + 1}`, size: SIZES[i], ...STAKES[k] }));
 /** "Szybka gra": the table with these blinds where most people already sit (and a place is left); an empty one when nobody plays. */
 function quickTable(smallBlind, accountId) {
   const sb = STAKES.map((x) => x.smallBlind).reduce((best, x) => (Math.abs(x - smallBlind) < Math.abs(best - smallBlind) ? x : best));
@@ -634,14 +636,14 @@ function quickTable(smallBlind, accountId) {
   }
   return pick;
 }
-for (const p of PERMANENT) createTable({ ...p, turnTime: 20, timeBank: 30 }, p.code);
+for (const p of PERMANENT) { const t = createTable({ ...p, turnTime: 20, timeBank: 30 }, p.code); t.started = true; t.syncBots(); t.maybeStartHand(); }
 function publicTables() {
   return PERMANENT.map((p) => {
     const t = rooms.get(p.code);
     const ps = t ? t.players() : [];
     return {
       code: p.code, name: p.name, sb: t ? t.settings.smallBlind : p.smallBlind, bb: t ? t.settings.bigBlind : p.bigBlind,
-      buyIn: p.startStack, players: ps.length, humans: ps.filter((x) => !x.isBot).map((x) => x.name), started: !!(t && t.started),
+      buyIn: p.startStack, players: ps.length, size: p.size, humans: ps.filter((x) => !x.isBot).map((x) => x.name), started: !!(t && t.started),
     };
   });
 }
