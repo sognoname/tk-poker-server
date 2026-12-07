@@ -126,7 +126,7 @@ function handle(ws, msg) {
 
   switch (msg.t) {
     case 'ping': return send(ws, { t: 'pong', ts: msg.ts });
-    case 'tables': return send(ws, { t: 'tables', tables: publicTables() });
+    case 'tables': return send(ws, { t: 'tables', tables: publicTables(), tours: publicTours() });
 
     case 'create':
     case 'quick':
@@ -427,7 +427,10 @@ async function sitDown(ws, msg) {
   const account = await accounts.profile(ws.accountId);
   if (!account) return send(ws, { t: 'error', msg: 'Brak konta.' });
   let t;
-  if (msg.t === 'create') t = createTable(msg.settings || {});
+  if (msg.t === 'create') {
+    if ((msg.settings || {}).tournament && !account.admin) return send(ws, { t: 'error', msg: 'Turnieje organizuje tylko administrator gry.' });
+    t = createTable(msg.settings || {});
+  }
   else if (msg.t === 'quick') {
     t = quickTable(Number(msg.sb) || 0, account.id);
     if (!t) return send(ws, { t: 'error', msg: 'Wszystkie stoły z tymi stawkami są pełne. Wybierz inne.' });
@@ -607,6 +610,17 @@ function publicTables() {
       buyIn: p.startStack, players: ps.length, humans: ps.filter((x) => !x.isBot).map((x) => x.name), started: !!(t && t.started),
     };
   });
+}
+/** Tournaments set up by the administrator: everybody sees them and can sit down until the first hand is dealt. */
+function publicTours() {
+  const out = [];
+  for (const t of rooms.values()) {
+    if (!t.tour) continue;
+    const ps = t.players();
+    if (!ps.length) continue;
+    out.push({ code: t.id, item: t.tour.item || '', players: ps.length, started: !!t.started, names: ps.map((x) => x.name) });
+  }
+  return out;
 }
 
 server.listen(PORT, () => console.log(`Poker server on :${PORT}`));

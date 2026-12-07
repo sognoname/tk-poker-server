@@ -225,6 +225,12 @@ class Accounts {
     return p ? { token, player: p } : { error: 'Konto nie istnieje.' };
   }
 
+  /** Only the owner of the game may start tournaments (ADMIN_PLAYERS = player numbers, comma separated; * = everybody, for tests). */
+  static isAdmin(p) {
+    const list = String(process.env.ADMIN_PLAYERS || '10001').split(',').map((x) => x.trim());
+    return list.includes('*') || (!!p && p.player_no != null && list.includes(String(p.player_no)));
+  }
+
   async profile(id) {
     const p = await this.store.player(id);
     if (!p) return null;
@@ -234,7 +240,7 @@ class Accounts {
       handsPlayed: p.hands_played, handsWon: p.hands_won, totalWon: p.total_won, biggestPot: p.biggest_pot,
       tournamentsPlayed: p.tournaments_played, tournamentsWon: p.tournaments_won, beersOwed: debts[id] || 0,
       bestCat: (p.best_hand_score || 0) >> 20, slots: Accounts.slotStats(p),
-      playerNo: p.player_no || null, email: p.email || null, emailVerified: !!p.email_verified, mailOn: !!this.mailer,
+      playerNo: p.player_no || null, admin: Accounts.isAdmin(p), email: p.email || null, emailVerified: !!p.email_verified, mailOn: !!this.mailer,
       pass: this.passState(p),
     };
   }
