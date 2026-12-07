@@ -228,7 +228,31 @@ function setAccount(ws, id) {
     }
   }
   ws.accountId = id;
-  if (id) { if (!online.has(id)) online.set(id, new Set()); online.get(id).add(ws); }
+  if (id) {
+    const cameOnline = !online.has(id);
+    if (cameOnline) online.set(id, new Set());
+    online.get(id).add(ws);
+    if (cameOnline) announceOnline(id).catch((e) => console.error('online', e.message));
+  }
+}
+/**
+ * "X jest online": friends with the game open get a short message in the game, the others a notification on the phone.
+ * At most once per player in ONLINE_NOTE_MIN minutes – a lost connection coming back must not ring everybody again.
+ */
+const lastOnlineNote = new Map(); // accountId → ms
+const ONLINE_NOTE_MS = clampInt(process.env.ONLINE_NOTE_MIN, 0, 1440, 30) * 60000;
+async function announceOnline(id) {
+  const now = Date.now();
+  if (lastOnlineNote.has(id) && now - lastOnlineNote.get(id) < ONLINE_NOTE_MS) return;
+  lastOnlineNote.set(id, now);
+  const me = await accounts.store.player(id);
+  if (!me) return;
+  const links = (await accounts.store.friendLinks(id)).filter((l) => l.status === 'accepted');
+  for (const l of links) {
+    const friendId = l.from_id === id ? l.to_id : l.from_id;
+    if (online.has(friendId)) { pushTo(friendId, { t: 'toast', msg: `${me.nick} jest online 🟢` }); pushFriends(friendId).catch(() => {}); }
+    else push.send(friendId, `${me.nick} jest online 🟢`, 'Twój znajomy właśnie wszedł do Arrow Poker – dołącz do gry!', { type: 'friend' }).catch(() => {});
+  }
 }
 function roomOf(accountId) {
   for (const t of rooms.values()) if (t.players().some((p) => p.accountId === accountId && !p.leaving)) return t;
