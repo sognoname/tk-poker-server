@@ -14,7 +14,7 @@ const PLAYER_DEFAULTS = {
   tournaments_played: 0, tournaments_won: 0, in_play: 0, avatar: 0,
   losses: 0, best_hand_score: 0, best_hand: null, best_hand_cards: null, daily_bonus_day: null,
   slot_spins: 0, slot_wins: 0, slot_staked: 0, slot_paid: 0, slot_best: 0, last_seen: null,
-  email: null, email_lower: null, email_verified: false, pass_day: 0, pass_date: null,
+  email: null, email_lower: null, email_verified: false, pass_day: 0, pass_date: null, topup_at: null,
 };
 /** the first player number ("ID gracza"); every new account gets the next one */
 const FIRST_PLAYER_NO = 10001;
@@ -49,6 +49,7 @@ function fileStore(file) {
       const p = db.players.find((x) => x.id === id); if (!p) return null;
       Object.assign(p, patch); save(); return clone(p);
     },
+    async allPlayers(limit) { return clone([...db.players].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).slice(0, limit)); },
     async playersWithInPlay() { return clone(db.players.filter((p) => p.in_play > 0)); },
     async playersBelow(balance) { return clone(db.players.filter((p) => p.balance < balance)); },
     async top(order, limit) { return clone([...db.players].sort((a, b) => b[order] - a[order]).slice(0, limit)); },
@@ -117,6 +118,7 @@ function supabaseStore(url, key, fetchImpl = fetch) {
     async players(ids) { return ids.length ? req('GET', 'players', `id=in.(${ids.map(enc).join(',')})`) : []; },
     async createPlayer(row) { return one(await req('POST', 'players', '', Object.assign({}, PLAYER_DEFAULTS, row))); },
     async updatePlayer(id, patch) { return one(await req('PATCH', 'players', `id=eq.${enc(id)}`, patch)); },
+    async allPlayers(limit) { return req('GET', 'players', `select=id,player_no,nick,email,email_verified,created_at,last_seen,balance,in_play,hands_played&order=created_at.desc&limit=${Number(limit)}`); },
     async playersWithInPlay() { return req('GET', 'players', 'in_play=gt.0'); },
     async playersBelow(balance) { return req('GET', 'players', `balance=lt.${Number(balance)}`); },
     async top(order, limit) { return req('GET', 'players', `order=${order}.desc&limit=${limit}`); },

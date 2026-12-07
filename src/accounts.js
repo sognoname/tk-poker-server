@@ -14,7 +14,10 @@ function bestOf(cards) {
   return { packed, name: b.name, cards: b.cards };
 }
 
-const TOP_UP = 10000;          // 100 zł
+const TOP_UP = 10000;          // 100 chips
+// Free chips are a lifeline, not a tap: only for a player who cannot afford the cheapest table, and once a day.
+const TOP_UP_BELOW = 4000;     // 40 chips = buy-in of the cheapest table
+const TOP_UP_EVERY_MS = 24 * 3600 * 1000;
 const TOP_UP_ITEM = 'piwo dla ekipy';
 
 // ---------------------------------------------------------------- passwords (scrypt, no native deps)
@@ -240,7 +243,7 @@ class Accounts {
       handsPlayed: p.hands_played, handsWon: p.hands_won, totalWon: p.total_won, biggestPot: p.biggest_pot,
       tournamentsPlayed: p.tournaments_played, tournamentsWon: p.tournaments_won, beersOwed: debts[id] || 0,
       bestCat: (p.best_hand_score || 0) >> 20, slots: Accounts.slotStats(p),
-      playerNo: p.player_no || null, admin: Accounts.isAdmin(p), email: p.email || null, emailVerified: !!p.email_verified, mailOn: !!this.mailer,
+      playerNo: p.player_no || null, admin: Accounts.isAdmin(p), topUp: Accounts.topUpState(p), email: p.email || null, emailVerified: !!p.email_verified, mailOn: !!this.mailer,
       pass: this.passState(p),
     };
   }
@@ -286,11 +289,22 @@ class Accounts {
     return rows.length;
   }
 
+  /** May this player take the free chips now? broke = cannot afford the cheapest table (chips on a table count too). */
+  static topUpState(p, now = Date.now()) {
+    const broke = (p.balance || 0) + (p.in_play || 0) < TOP_UP_BELOW;
+    const last = p.topup_at ? new Date(p.topup_at).getTime() : 0;
+    const waitMs = Math.max(0, last + TOP_UP_EVERY_MS - now);
+    return { broke, waitMs, available: broke && waitMs === 0 };
+  }
+
   async topUp(id) {
     return this.locked(id, async () => {
       const p = await this.store.player(id);
+      const st = Accounts.topUpState(p);
+      if (!st.broke) return { error: 'Darmowe żetony są tylko dla gracza, którego nie stać na najtańszy stół.' };
+      if (st.waitMs > 0) return { error: `Darmowe żetony już dziś odebrane. Następne za ${Math.max(1, Math.ceil(st.waitMs / 3600000))} godz.` };
       // ran out of money and had to top up = a lost game in the statistics
-      await this.store.updatePlayer(id, { balance: p.balance + TOP_UP, losses: (p.losses || 0) + 1 });
+      await this.store.updatePlayer(id, { balance: p.balance + TOP_UP, losses: (p.losses || 0) + 1, topup_at: new Date().toISOString() });
       // (until 1.24 this cost a beer for the game's creator – switched off)
       return { ok: true };
     });

@@ -206,7 +206,7 @@ console.log(`Powiadomienia push: ${push.enabled ? 'włączone (Firebase)' : 'wy�
 
 const ACCOUNT_MSGS = new Set(['register', 'login', 'auth', 'logout', 'verifyCode', 'resetRequest', 'resetConfirm', 'setEmail', 'passClaim', 'profile', 'setAvatar', 'topUp', 'leaderboard', 'photos',
   'debts', 'debtPaid', 'debtConfirm', 'botBuyIn', 'botCashOut', 'botHand',
-  'friends', 'friendAdd', 'friendAccept', 'friendRemove', 'invite', 'pushToken', 'setPhoto', 'playerInfo', 'slotSpin']);
+  'friends', 'friendAdd', 'friendAccept', 'friendRemove', 'invite', 'pushToken', 'setPhoto', 'playerInfo', 'slotSpin', 'adminPlayers']);
 
 /** Puts a photo on a seated player and shows it to everybody at that table. */
 function showPhoto(table, p, data) {
@@ -350,9 +350,19 @@ async function handleAccount(ws, msg) {
       if (info) { const pr = presence(info.id); info.online = pr.online; }
       return send(ws, { t: 'playerInfo', info });
     }
+    case 'adminPlayers': {
+      // the owner's list of everybody who registered (newest first) – nobody else may ask for it
+      if (!Accounts.isAdmin(await accounts.store.player(id))) return send(ws, { t: 'error', msg: 'Tylko dla administratora gry.' });
+      const rows = await accounts.store.allPlayers(500);
+      return send(ws, { t: 'adminPlayers', players: rows.map((p) => ({
+        no: p.player_no || 0, nick: p.nick, email: p.email || null, emailVerified: !!p.email_verified,
+        created: p.created_at || null, lastSeen: p.last_seen || null, balance: (p.balance || 0) + (p.in_play || 0),
+        hands: p.hands_played || 0, online: online.has(p.id),
+      })) });
+    }
     case 'topUp': {
       const r = await accounts.topUp(id);
-      send(ws, { t: 'toast', msg: '+100 żetonów na koncie 💰' });
+      send(ws, { t: 'toast', msg: r.error || '+100 żetonów na koncie 💰' });
       return sendProfile(ws);
     }
     case 'leaderboard': {
