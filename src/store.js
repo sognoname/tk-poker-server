@@ -14,7 +14,10 @@ const PLAYER_DEFAULTS = {
   tournaments_played: 0, tournaments_won: 0, in_play: 0, avatar: 0,
   losses: 0, best_hand_score: 0, best_hand: null, best_hand_cards: null, daily_bonus_day: null,
   slot_spins: 0, slot_wins: 0, slot_staked: 0, slot_paid: 0, slot_best: 0, last_seen: null,
+  email: null, email_lower: null, email_verified: false, pass_day: 0, pass_date: null,
 };
+/** the first player number ("ID gracza"); every new account gets the next one */
+const FIRST_PLAYER_NO = 10001;
 
 // ------------------------------------------------------------------ JSON file store
 function fileStore(file) {
@@ -34,10 +37,12 @@ function fileStore(file) {
   return {
     kind: 'file',
     async playerByNick(nick) { return clone(db.players.find((p) => p.nick_lower === nick.toLowerCase())); },
+    async playerByEmail(email) { const e = String(email).toLowerCase(); return clone(db.players.find((p) => p.email_lower === e)); },
     async player(id) { return clone(db.players.find((p) => p.id === id)); },
     async players(ids) { return clone(db.players.filter((p) => ids.includes(p.id))); },
     async createPlayer(row) {
-      const p = Object.assign({ id: crypto.randomUUID(), created_at: new Date().toISOString() }, PLAYER_DEFAULTS, row);
+      const no = db.players.reduce((m, x) => Math.max(m, x.player_no || 0), FIRST_PLAYER_NO - 1) + 1;
+      const p = Object.assign({ id: crypto.randomUUID(), created_at: new Date().toISOString(), player_no: no }, PLAYER_DEFAULTS, row);
       db.players.push(p); save(); return clone(p);
     },
     async updatePlayer(id, patch) {
@@ -107,6 +112,7 @@ function supabaseStore(url, key, fetchImpl = fetch) {
   return {
     kind: 'supabase',
     async playerByNick(nick) { return one(await req('GET', 'players', `nick_lower=eq.${enc(nick.toLowerCase())}&limit=1`)); },
+    async playerByEmail(email) { return one(await req('GET', 'players', `email_lower=eq.${enc(String(email).toLowerCase())}&limit=1`)); },
     async player(id) { return one(await req('GET', 'players', `id=eq.${enc(id)}&limit=1`)); },
     async players(ids) { return ids.length ? req('GET', 'players', `id=in.(${ids.map(enc).join(',')})`) : []; },
     async createPlayer(row) { return one(await req('POST', 'players', '', Object.assign({}, PLAYER_DEFAULTS, row))); },

@@ -50,9 +50,20 @@ function placeDelta(place, n) {
   return -5;
 }
 
+/** weekly pass: chips (grosze) for seven days of logging in, day after day; a missed day starts the week again */
+const PASS_REWARDS = [10000, 10000, 15000, 15000, 20000, 20000, 50000];
+const CODE_TTL = 15 * 60_000;     // an e-mail code is good for 15 minutes
+const CODE_RESEND = 45_000;       // and can be sent again after 45 s
+const CODE_TRIES = 5;
+const warsawDay = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Warsaw', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+const dayBefore = (day) => { const d = new Date(day + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() - 1); return d.toISOString().slice(0, 10); };
+
 class Accounts {
-  constructor(store) {
+  constructor(store, mailer = null) {
     this.store = store;
+    this.mailer = mailer && mailer.enabled ? mailer : null;
+    this.codes = new Map(); // "register:<email>" | "attach:<playerId>" | "reset:<email>" → { code, exp, tries, sentAt, data }
+    this.today = warsawDay; // tests replace it
     this.locks = new Map(); // playerId -> promise chain (serialise balance updates)
   }
 
@@ -67,22 +78,144 @@ class Accounts {
   // ------------------------------------------------------------ auth
   validNick(n) { return /^[\p{L}\p{N}_ .-]{3,14}$/u.test(n) && n.trim() === n; }
 
-  async register(nick, password, avatar) {
+  validEmail(e) { return typeof e === 'string' && e.length <= 120 && /^[^\s@]{1,64}@[^\s@.]+(\.[^\s@.]+)+$/.test(e); }
+
+  /** Sends a fresh 6-digit code to [email] and remembers it under [key]. */
+  async sendCode(key, email, data, what) {
+    const old = this.codes.get(key);
+    if (old && Date.now() - old.sentAt < CODE_RESEND && old.exp > Date.now()) {
+      // the same request again within a moment: keep the code already on its way (and the newest data)
+      old.data = data; old.email = email;
+      return { pending: true, email };
+    }
+    const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+    const text = `Twój kod do Arrow Poker (${what}): ${code}\n\nKod jest ważny 15 minut. Jeśli to nie Ty, zignoruj tę wiadomość.`;
+    const html = `<div style="font-family:Arial,sans-serif;font-size:15px;color:#222"><p>Twój kod do <b>Arrow Poker</b> (${what}):</p>`
+      + `<p style="font-size:30px;font-weight:bold;letter-spacing:6px;margin:14px 0">${code}</p>`
+      + '<p>Kod jest ważny 15 minut. Jeśli to nie Ty, zignoruj tę wiadomość.</p></div>';
+    try { await this.mailer.send(email, `Kod Arrow Poker: ${code}`, text, html); }
+    catch (e) { console.error('mail', e.message); return { error: 'Nie udało się wysłać e-maila z kodem. Spróbuj za chwilę.' }; }
+    this.codes.set(key, { code, exp: Date.now() + CODE_TTL, tries: 0, sentAt: Date.now(), data, email });
+    return { pending: true, email };
+  }
+
+  /** The remembered entry when [code] is right, otherwise { error }. A right code is used up. */
+  takeCode(key, code) {
+    const c = this.codes.get(key);
+    if (!c || c.exp < Date.now()) { this.codes.delete(key); return { error: 'Kod wygasł. Wyślij nowy.' }; }
+    if (c.tries >= CODE_TRIES) { this.codes.delete(key); return { error: 'Za dużo prób. Wyślij nowy kod.' }; }
+    const given = String(code || '').replace(/\D/g, '');
+    if (given.length !== 6 || !crypto.timingSafeEqual(Buffer.from(given), Buffer.from(c.code))) { c.tries++; return { error: 'Zły kod.' }; }
+    this.codes.delete(key);
+    return c;
+  }
+
+  async openSession(p) { return { token: await this.store.createSession(p.id), player: p }; }
+
+  /**
+   * New account. [email] undefined = an old app version (nick + password only).
+   * With the mailer on, the account is made only after the code from the e-mail comes back (verifyRegister).
+   */
+  async register(nick, password, avatar, email) {
     nick = String(nick || '').trim();
     password = String(password || '');
     if (!this.validNick(nick)) return { error: 'Nick: 3–14 znaków (litery, cyfry, spacja, _ . -).' };
     if (password.length < 4) return { error: 'Hasło musi mieć co najmniej 4 znaki.' };
     if (await this.store.playerByNick(nick)) return { error: 'Ten nick jest już zajęty.' };
-    const p = await this.store.createPlayer({ nick, nick_lower: nick.toLowerCase(), pass_hash: hashPassword(password), avatar: Number(avatar) || 0 });
-    const token = await this.store.createSession(p.id);
-    return { token, player: p };
+    const row = { nick, nick_lower: nick.toLowerCase(), pass_hash: hashPassword(password), avatar: Number(avatar) || 0 };
+    if (email === undefined || email === null) return this.openSession(await this.store.createPlayer(row));
+    email = String(email).trim();
+    if (!this.validEmail(email)) return { error: 'Podaj poprawny adres e-mail.' };
+    if (await this.store.playerByEmail(email)) return { error: 'Ten e-mail ma już konto. Zaloguj się albo użyj „Nie pamiętam hasła”.' };
+    Object.assign(row, { email, email_lower: email.toLowerCase() });
+    if (!this.mailer) return this.openSession(await this.store.createPlayer(row));
+    return this.sendCode('register:' + row.email_lower, email, row, 'rejestracja');
   }
 
+  async verifyRegister(email, code) {
+    const key = 'register:' + String(email || '').trim().toLowerCase();
+    const c = this.takeCode(key, code);
+    if (c.error) return c;
+    const row = c.data;
+    if (await this.store.playerByNick(row.nick)) return { error: 'Ten nick jest już zajęty. Zarejestruj się jeszcze raz z innym.' };
+    if (await this.store.playerByEmail(row.email)) return { error: 'Ten e-mail ma już konto.' };
+    return this.openSession(await this.store.createPlayer(Object.assign({}, row, { email_verified: true })));
+  }
+
+  /** Adds or changes the e-mail of an existing account (old accounts have none). */
+  async setEmail(id, email) {
+    email = String(email || '').trim();
+    if (!this.validEmail(email)) return { error: 'Podaj poprawny adres e-mail.' };
+    const other = await this.store.playerByEmail(email);
+    if (other && other.id !== id) return { error: 'Ten e-mail jest już przypisany do innego konta.' };
+    if (other && other.email_verified) return { ok: true };
+    if (!this.mailer) { await this.store.updatePlayer(id, { email, email_lower: email.toLowerCase(), email_verified: false }); return { ok: true }; }
+    return this.sendCode('attach:' + id, email, { email }, 'potwierdzenie adresu');
+  }
+
+  async verifyEmail(id, code) {
+    const c = this.takeCode('attach:' + id, code);
+    if (c.error) return c;
+    const other = await this.store.playerByEmail(c.data.email);
+    if (other && other.id !== id) return { error: 'Ten e-mail jest już przypisany do innego konta.' };
+    await this.store.updatePlayer(id, { email: c.data.email, email_lower: c.data.email.toLowerCase(), email_verified: true });
+    return { ok: true };
+  }
+
+  /** Password reset: the answer is the same whether the address has an account or not. */
+  async resetRequest(email) {
+    email = String(email || '').trim();
+    if (!this.validEmail(email)) return { error: 'Podaj poprawny adres e-mail.' };
+    if (!this.mailer) return { error: 'Reset hasła e-mailem nie jest jeszcze włączony.' };
+    const p = await this.store.playerByEmail(email);
+    if (!p) return { pending: true, email };
+    const r = await this.sendCode('reset:' + p.email_lower, p.email, { id: p.id }, 'nowe hasło');
+    return r.error ? r : { pending: true, email };
+  }
+
+  async resetConfirm(email, code, password) {
+    password = String(password || '');
+    if (password.length < 4) return { error: 'Hasło musi mieć co najmniej 4 znaki.' };
+    const c = this.takeCode('reset:' + String(email || '').trim().toLowerCase(), code);
+    if (c.error) return c;
+    // whoever read the code owns the mailbox, so the address counts as confirmed too
+    const p = await this.store.updatePlayer(c.data.id, { pass_hash: hashPassword(password), email_verified: true });
+    return p ? this.openSession(p) : { error: 'Konto nie istnieje.' };
+  }
+
+  /** Log in with the nick or with the e-mail. */
   async login(nick, password) {
-    const p = await this.store.playerByNick(String(nick || '').trim());
-    if (!p || !checkPassword(String(password || ''), p.pass_hash)) return { error: 'Zły nick albo hasło.' };
-    const token = await this.store.createSession(p.id);
-    return { token, player: p };
+    nick = String(nick || '').trim();
+    const p = nick.includes('@') ? await this.store.playerByEmail(nick) : await this.store.playerByNick(nick);
+    if (!p || !checkPassword(String(password || ''), p.pass_hash)) return { error: 'Zły nick/e-mail albo hasło.' };
+    return this.openSession(p);
+  }
+
+  // ------------------------------------------------------------ weekly pass
+  /** Where the player stands in the 7-day pass: days already taken in this run, the day that can be taken, and whether today is open. */
+  passState(p) {
+    const today = this.today();
+    const done = p.pass_day || 0;
+    const claimedToday = p.pass_date === today;
+    const running = claimedToday || (p.pass_date === dayBefore(today) && done < 7);
+    return {
+      day: running ? done : 0,                       // tiles already collected
+      next: claimedToday ? null : (running ? done + 1 : 1),
+      canClaim: !claimedToday,
+      rewards: PASS_REWARDS,
+    };
+  }
+
+  passClaim(id) {
+    return this.locked(id, async () => {
+      const p = await this.store.player(id);
+      if (!p) return { error: 'Brak konta.' };
+      const st = this.passState(p);
+      if (!st.canClaim) return { error: 'Dzisiejsza nagroda jest już odebrana. Wróć jutro!' };
+      const amount = PASS_REWARDS[st.next - 1];
+      await this.store.updatePlayer(id, { balance: p.balance + amount, pass_day: st.next, pass_date: this.today() });
+      return { amount, day: st.next };
+    });
   }
 
   async resume(token) {
@@ -101,6 +234,8 @@ class Accounts {
       handsPlayed: p.hands_played, handsWon: p.hands_won, totalWon: p.total_won, biggestPot: p.biggest_pot,
       tournamentsPlayed: p.tournaments_played, tournamentsWon: p.tournaments_won, beersOwed: debts[id] || 0,
       bestCat: (p.best_hand_score || 0) >> 20, slots: Accounts.slotStats(p),
+      playerNo: p.player_no || null, email: p.email || null, emailVerified: !!p.email_verified, mailOn: !!this.mailer,
+      pass: this.passState(p),
     };
   }
 
@@ -299,23 +434,6 @@ class Accounts {
     const l = (await this.store.friendLinks(id)).find((x) => x.from_id === otherId || x.to_id === otherId);
     if (l) await this.store.deleteFriendLink(l.id);
     return { ok: true };
-  }
-
-  /**
-   * Daily help at 8:00: everybody with less than 100 zł (account + chips on tables) gets +100 zł, once per day.
-   * No beer, no "lost game". Returns the ids that got it.
-   */
-  async dailyBonus(day) {
-    const got = [];
-    for (const row of await this.store.playersBelow(DAILY_LIMIT)) {
-      await this.locked(row.id, async () => {
-        const p = await this.store.player(row.id);
-        if (!p || p.daily_bonus_day === day || p.balance + (p.in_play || 0) >= DAILY_LIMIT) return;
-        await this.store.updatePlayer(p.id, { balance: p.balance + DAILY_BONUS, daily_bonus_day: day });
-        got.push(p.id);
-      });
-    }
-    return got;
   }
 
   /** One-armed bandit: the bet comes from the account, the win goes back to it. */

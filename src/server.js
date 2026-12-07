@@ -7,7 +7,9 @@ const { createStore } = require('./store');
 const { Accounts, levelFor } = require('./accounts');
 
 const store = createStore();
-const accounts = new Accounts(store);
+const mailer = require('./mail').createMailer();
+console.log(`E-maile z kodami: ${mailer.enabled ? 'włączone (' + mailer.provider + ')' : 'wyłączone (brak BREVO_API_KEY / RESEND_API_KEY + MAIL_FROM)'}`);
+const accounts = new Accounts(store, mailer);
 console.log(`Baza danych: ${store.kind === 'supabase' ? 'Supabase' : 'plik ' + (process.env.DB_FILE || 'data/db.json')}`);
 accounts.refundInPlay().then((n) => { if (n) console.log(`Zwrócono środki ${n} graczom po poprzednim wyłączeniu serwera.`); })
   .catch((e) => console.error('refundInPlay', e.message));
@@ -201,7 +203,7 @@ function handle(ws, msg) {
 const push = require('./push').createPush(store);
 console.log(`Powiadomienia push: ${push.enabled ? 'włączone (Firebase)' : 'wyłączone (brak FIREBASE_SERVICE_ACCOUNT)'}`);
 
-const ACCOUNT_MSGS = new Set(['register', 'login', 'auth', 'logout', 'profile', 'setAvatar', 'topUp', 'leaderboard', 'photos',
+const ACCOUNT_MSGS = new Set(['register', 'login', 'auth', 'logout', 'verifyCode', 'resetRequest', 'resetConfirm', 'setEmail', 'passClaim', 'profile', 'setAvatar', 'topUp', 'leaderboard', 'photos',
   'debts', 'debtPaid', 'debtConfirm', 'botBuyIn', 'botCashOut', 'botHand',
   'friends', 'friendAdd', 'friendAccept', 'friendRemove', 'invite', 'pushToken', 'setPhoto', 'playerInfo', 'slotSpin']);
 
@@ -248,16 +250,42 @@ async function sendProfile(ws) {
   if (p) send(ws, { t: 'profile', profile: p });
 }
 
+function signedIn(ws, r) {
+  setAccount(ws, r.player.id); ws.nick = r.player.nick;
+  send(ws, { t: 'authOk', token: r.token });
+  return sendProfile(ws);
+}
+
 async function handleAccount(ws, msg) {
   switch (msg.t) {
     case 'register':
     case 'login':
     case 'auth': {
-      const r = msg.t === 'register' ? await accounts.register(msg.nick, msg.password, msg.avatar)
+      const r = msg.t === 'register' ? await accounts.register(msg.nick, msg.password, msg.avatar, msg.email)
         : msg.t === 'login' ? await accounts.login(msg.nick, msg.password) : await accounts.resume(msg.token);
       if (r.error) return send(ws, { t: 'authError', msg: r.error, kind: msg.t });
-      setAccount(ws, r.player.id); ws.nick = r.player.nick;
-      send(ws, { t: 'authOk', token: r.token });
+      if (r.pending) return send(ws, { t: 'emailCode', purpose: 'register', email: r.email }); // the code is on its way
+      return signedIn(ws, r);
+    }
+    case 'resetRequest': {
+      const r = await accounts.resetRequest(msg.email);
+      return send(ws, r.error ? { t: 'authError', msg: r.error, kind: 'reset' } : { t: 'emailCode', purpose: 'reset', email: r.email });
+    }
+    case 'resetConfirm': {
+      const r = await accounts.resetConfirm(msg.email, msg.code, msg.password);
+      if (r.error) return send(ws, { t: 'authError', msg: r.error, kind: 'code' });
+      return signedIn(ws, r);
+    }
+    case 'verifyCode': {
+      if (msg.purpose === 'register') {
+        const r = await accounts.verifyRegister(msg.email, msg.code);
+        if (r.error) return send(ws, { t: 'authError', msg: r.error, kind: 'code' });
+        return signedIn(ws, r);
+      }
+      if (!ws.accountId) return send(ws, { t: 'authError', msg: 'Zaloguj się.', kind: 'auth' });
+      const r = await accounts.verifyEmail(ws.accountId, msg.code);
+      if (r.error) return send(ws, { t: 'authError', msg: r.error, kind: 'code' });
+      send(ws, { t: 'emailOk' });
       return sendProfile(ws);
     }
     case 'logout': setAccount(ws, null); return send(ws, { t: 'loggedOut' });
@@ -266,6 +294,19 @@ async function handleAccount(ws, msg) {
   const id = ws.accountId;
   switch (msg.t) {
     case 'profile': return sendProfile(ws);
+    case 'setEmail': {
+      const r = await accounts.setEmail(id, msg.email);
+      if (r.error) return send(ws, { t: 'authError', msg: r.error, kind: 'email' });
+      if (r.pending) return send(ws, { t: 'emailCode', purpose: 'attach', email: r.email });
+      send(ws, { t: 'emailOk' });
+      return sendProfile(ws);
+    }
+    case 'passClaim': {
+      const r = await accounts.passClaim(id);
+      if (r.error) return send(ws, { t: 'toast', msg: r.error });
+      send(ws, { t: 'passClaimed', amount: r.amount, day: r.day });
+      return sendProfile(ws);
+    }
     case 'setAvatar': await accounts.setAvatar(id, msg.avatar); return sendProfile(ws);
     case 'setPhoto': {
       const r = await accounts.setPhoto(id, String(msg.data || ''));
@@ -509,23 +550,6 @@ async function shutdown() {
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
-
-// ------------------------------------------------------------------ daily +100 zł at 8:00 (Warsaw) for accounts below 100 zł
-function warsawNow() {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Warsaw', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' })
-    .formatToParts(new Date()).map((x) => [x.type, x.value]));
-  return { day: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour) };
-}
-let bonusDay = null;
-async function dailyBonusTick() {
-  const { day, hour } = warsawNow();
-  if (hour !== 8 || bonusDay === day) return;
-  bonusDay = day;
-  const ids = await accounts.dailyBonus(day);
-  if (ids.length) console.log(`Bonus dzienny ${day}: +100 zł dla ${ids.length} graczy`);
-  for (const id of ids) for (const s of online.get(id) || []) { send(s, { t: 'toast', msg: 'Dzienny bonus: +100 żetonów na koncie ☀️' }); sendProfile(s); }
-}
-setInterval(() => dailyBonusTick().catch((e) => { bonusDay = null; console.error('bonus', e.message); }), 60_000).unref();
 
 // heartbeat + cleanup of abandoned rooms
 setInterval(() => {
