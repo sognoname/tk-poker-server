@@ -7,6 +7,8 @@ const bot = require('./bot');
 const MAX_SEATS = 9; // the tenth place (top of the table) belongs to the croupier
 /** bots never take the last seats – there's always room for friends to join */
 const FREE_FOR_FRIENDS = 2;
+/** computer players that keep one person company at a public table */
+const BOT_COMPANY = 6;
 const TOUR_LEVELS = [[10, 20], [15, 30], [25, 50], [50, 100], [75, 150], [100, 200], [150, 300], [200, 400], [300, 600],
   [400, 800], [600, 1200], [1000, 2000], [1500, 3000], [2500, 5000], [5000, 10000]];
 const TOUR_STACK = 1500;
@@ -89,9 +91,24 @@ class Table {
   addPlayer(name, avatar, account) {
     if (this.tour && this.started) return { error: 'Turniej już trwa – nie można dosiąść się w trakcie.' };
     if (account && this.players().some((p) => p.accountId === account.id)) return { error: 'Już siedzisz przy tym stole.' };
-    const seat = this.freeSeat();
+    let clean = String(name || '').trim().slice(0, 14);
+    let seat = -1;
+    if (this.permanent && clean) {
+      // public table: the newcomer takes the place of a computer player (see syncBots)
+      const twin = this.players().find((p) => p.isBot && p.name.toLowerCase() === clean.toLowerCase());
+      const humans = this.players().filter((p) => !p.isBot && !p.leaving).length + 1;
+      const bots = this.players().filter((p) => p.isBot && !p.leaving);
+      if (bots.length > Math.max(0, BOT_COMPANY + 1 - humans)) {
+        const b = (twin && this.botIdle(twin) ? twin : null) || bots.find((x) => this.botIdle(x)) || twin || bots[0];
+        if (this.botIdle(b)) { seat = b.seat; this.removePlayer(b); } else b.leaving = true; // busy in a hand: goes when it ends
+      }
+      // a bot with the same name that stays for now gets another name
+      const still = this.players().find((p) => p.isBot && p.name.toLowerCase() === clean.toLowerCase());
+      if (still) { const taken = new Set(this.players().map((p) => p.name)); still.name = bot.NAMES.find((n) => !taken.has(n) && n.toLowerCase() !== clean.toLowerCase()) || `Bot ${still.seat + 1}`; }
+    }
+    if (seat < 0) seat = this.freeSeat();
     if (seat < 0) return { error: `Stół jest pełny (max ${MAX_SEATS} graczy).` };
-    const clean = String(name || '').trim().slice(0, 14) || `Gracz ${seat + 1}`;
+    clean = clean || `Gracz ${seat + 1}`;
     if (this.players().some((p) => p.name.toLowerCase() === clean.toLowerCase())) {
       return { error: 'Ten nick jest już zajęty przy stole.' };
     }
@@ -120,9 +137,32 @@ class Table {
     this.seats[seat] = p;
     if (!this.hostId) this.hostId = p.id;
     this.event({ e: 'join', seat, name: p.name });
+    if (this.permanent) { this.started = true; this.syncBots(); } // public tables play by themselves, with computer players for company
     this.maybeStartHand();
     this.changed();
     return { player: p };
+  }
+
+  // ---------------------------------------------------------------- computer players at the public tables
+  /** A bot that can leave right now: no hand is on, or it is not in it any more. */
+  botIdle(b) { const h = this.hs[b.seat]; return !this.isHandRunning() || !h || h.folded; }
+
+  /**
+   * Public table: one person always has six computer players for company; every further person takes the place of one of them
+   * (1 person + 6 bots, 2 + 5, … from 7 people up no bots). With nobody at the table there are no bots either.
+   */
+  syncBots() {
+    if (!this.permanent || this.tour) return;
+    const humans = this.players().filter((p) => !p.isBot && !p.leaving).length;
+    const target = humans ? Math.max(0, BOT_COMPANY + 1 - humans) : 0;
+    const bots = this.players().filter((p) => p.isBot && !p.leaving);
+    let n = bots.length;
+    for (const b of bots.slice().sort((x, y) => (this.botIdle(y) ? 1 : 0) - (this.botIdle(x) ? 1 : 0))) {
+      if (n <= target) break;
+      if (this.botIdle(b)) this.removePlayer(b); else b.leaving = true;
+      n--;
+    }
+    while (n < target && this.freeSeat() >= 0) { if (this.addBot()) break; n++; }
   }
 
   /** Free seat as far as possible from everybody already sitting (players spread round the table). */
@@ -186,7 +226,7 @@ class Table {
   }
 
   addBot() {
-    if (MAX_SEATS - this.players().length <= FREE_FOR_FRIENDS) return `Zostaw ${FREE_FOR_FRIENDS} wolne miejsca dla znajomych.`;
+    if (!this.permanent && MAX_SEATS - this.players().length <= FREE_FOR_FRIENDS) return `Zostaw ${FREE_FOR_FRIENDS} wolne miejsca dla znajomych.`;
     const seat = this.freeSeat();
     if (seat < 0) return 'Stół jest pełny.';
     const taken = new Set(this.players().map((p) => p.name));
@@ -256,7 +296,7 @@ class Table {
       // the next person (never a bot) becomes the host
       const next = this.players().find((x) => !x.isBot && !x.leaving);
       this.hostId = next ? next.id : null;
-      if (next) this.event({ e: 'chat', seat: -1, name: 'Stół', text: `${next.name} jest teraz gospodarzem stołu ★`, emote: null });
+      if (next && !this.permanent) this.event({ e: 'chat', seat: -1, name: 'Stół', text: `${next.name} jest teraz gospodarzem stołu ★`, emote: null });
     }
     // nobody (human) left: the bots go too; a permanent table goes back to its starting state
     if (!this.players().some((x) => !x.isBot)) {
@@ -266,7 +306,7 @@ class Table {
       this.toAct = -1; this.hs = {}; this.board = [];
       if (this.phase !== 'waiting') this.phase = 'waiting';
       if (this.permanent) this.resetEmpty();
-    }
+    } else if (this.permanent && !p.isBot) this.syncBots(); // a person left: a computer player takes the free place
     this.changed();
   }
 
@@ -412,6 +452,7 @@ class Table {
       }
     }
     if (this.tour && this.tour.finished) { this.phase = 'finished'; this.changed(); return; }
+    this.syncBots();
     this.spreadBots();
     if (this.blindsEvery) {
       const lv = Math.min(BLIND_STEPS.length - 1, Math.floor(this.handNo / this.blindsEvery));
@@ -971,4 +1012,4 @@ class Table {
   destroy() { clearTimeout(this.timer); clearTimeout(this.flowTimer); clearTimeout(this.pauseTimer); }
 }
 
-module.exports = { Table, MAX_SEATS, FREE_FOR_FRIENDS };
+module.exports = { Table, MAX_SEATS, FREE_FOR_FRIENDS, BOT_COMPANY };

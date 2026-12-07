@@ -129,6 +129,7 @@ function handle(ws, msg) {
     case 'tables': return send(ws, { t: 'tables', tables: publicTables() });
 
     case 'create':
+    case 'quick':
     case 'join':
       if (ctx) return send(ws, { t: 'error', msg: 'Jesteś już przy stole.' });
       if (!ws.accountId) return send(ws, { t: 'error', msg: 'Zaloguj się, żeby grać ze znajomymi.' });
@@ -164,8 +165,8 @@ function handle(ws, msg) {
       });
       break;
     }
-    case 'addBot': err = me.id === table.hostId ? table.addBot() : 'Tylko gospodarz może dodawać boty.'; break;
-    case 'removeBot': err = me.id === table.hostId ? table.removeBot(Number(msg.seat)) : 'Tylko gospodarz może usuwać boty.'; break;
+    case 'addBot': err = table.permanent ? 'Przy tych stołach gracze komputerowi dosiadają się sami.' : me.id === table.hostId ? table.addBot() : 'Tylko gospodarz może dodawać boty.'; break;
+    case 'removeBot': err = table.permanent ? 'Przy tych stołach gracze komputerowi dosiadają się sami.' : me.id === table.hostId ? table.removeBot(Number(msg.seat)) : 'Tylko gospodarz może usuwać boty.'; break;
     case 'sitOut': table.sitOut(me, !!msg.value); break;
     case 'pause': err = table.requestPause(me); break;
     case 'pauseVote': err = table.votePause(me, !!msg.yes); break;
@@ -427,7 +428,10 @@ async function sitDown(ws, msg) {
   if (!account) return send(ws, { t: 'error', msg: 'Brak konta.' });
   let t;
   if (msg.t === 'create') t = createTable(msg.settings || {});
-  else {
+  else if (msg.t === 'quick') {
+    t = quickTable(Number(msg.sb) || 0, account.id);
+    if (!t) return send(ws, { t: 'error', msg: 'Wszystkie stoły z tymi stawkami są pełne. Wybierz inne.' });
+  } else {
     t = rooms.get(String(msg.room || '').toUpperCase().trim());
     if (!t) return send(ws, { t: 'error', msg: 'Nie ma stołu o takim kodzie.' });
   }
@@ -572,12 +576,27 @@ setInterval(() => {
   }
 }, 15000);
 
-// ------------------------------------------------------------------ three permanent public tables
-const PERMANENT = [
-  { code: 'STOL1', name: 'Stół 1 · niskie', smallBlind: 100, bigBlind: 200, startStack: 4000 },
-  { code: 'STOL2', name: 'Stół 2 · średnie', smallBlind: 500, bigBlind: 1000, startStack: 20000 },
-  { code: 'STOL3', name: 'Stół 3 · wysokie', smallBlind: 2500, bigBlind: 5000, startStack: 100000 },
+// ------------------------------------------------------------------ ten permanent public tables
+// Nobody creates tables: there are ten, always open. One person plays with six computer players; each further person takes a bot's place.
+const STAKES = [
+  { smallBlind: 100, bigBlind: 200, startStack: 4000 },
+  { smallBlind: 500, bigBlind: 1000, startStack: 20000 },
+  { smallBlind: 2500, bigBlind: 5000, startStack: 100000 },
 ];
+const PERMANENT = [0, 0, 0, 0, 1, 1, 1, 2, 2, 2].map((k, i) => ({ code: `STOL${i + 1}`, name: `Stół ${i + 1}`, ...STAKES[k] }));
+/** "Szybka gra": the table with these blinds where most people already sit (and a place is left); an empty one when nobody plays. */
+function quickTable(smallBlind, accountId) {
+  const sb = STAKES.map((x) => x.smallBlind).reduce((best, x) => (Math.abs(x - smallBlind) < Math.abs(best - smallBlind) ? x : best));
+  let pick = null; let most = -1;
+  for (const p of PERMANENT) {
+    if (p.smallBlind !== sb) continue;
+    const t = rooms.get(p.code); if (!t) continue;
+    const people = t.players().filter((x) => !x.isBot);
+    if (people.length >= MAX_SEATS || people.some((x) => x.accountId === accountId)) continue;
+    if (people.length > most) { most = people.length; pick = t; }
+  }
+  return pick;
+}
 for (const p of PERMANENT) createTable({ ...p, turnTime: 20, timeBank: 30 }, p.code);
 function publicTables() {
   return PERMANENT.map((p) => {
@@ -615,4 +634,4 @@ if (KEEPALIVE_URL && process.env.KEEPALIVE !== 'off') {
   setInterval(tick, KEEPALIVE_MS).unref();
   setTimeout(tick, 5_000).unref();
 }
-module.exports = { server, store, accounts };
+module.exports = { server, store, accounts, rooms };
