@@ -1,12 +1,12 @@
 'use strict';
-/* One-armed bandit: 5 reels × 3 rows, up to 5 pay lines. A line pays for 3+ identical symbols next to each other anywhere on it. RTP ≈ 94 %. */
+/* One-armed bandit: 5 reels × 3 rows, up to 5 pay lines. A line pays for 3+ identical symbols next to each other anywhere on it. RTP ≈ 96 %. */
 const crypto = require('crypto');
 
 const SYMBOLS = ['cherry', 'lemon', 'bell', 'bar', 'diamond', 'seven'];
-const WEIGHTS = [30, 26, 18, 12, 9, 8];
+const WEIGHTS = [36, 26, 18, 12, 9, 8]; // cherries come up a little more often: more small wins
 /** PAY[symbol][run of the same symbol next to each other on a line] = multiplier of the bet */
 const PAY = {
-  cherry: { 3: 3, 4: 12, 5: 40 },
+  cherry: { 3: 3, 4: 10, 5: 30 },
   lemon: { 3: 4, 4: 15, 5: 60 },
   bell: { 3: 6, 4: 30, 5: 120 },
   bar: { 3: 10, 4: 60, 5: 250 },
