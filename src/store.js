@@ -14,7 +14,7 @@ const PLAYER_DEFAULTS = {
   tournaments_played: 0, tournaments_won: 0, in_play: 0, avatar: 0,
   losses: 0, best_hand_score: 0, best_hand: null, best_hand_cards: null, daily_bonus_day: null,
   slot_spins: 0, slot_wins: 0, slot_staked: 0, slot_paid: 0, slot_best: 0, last_seen: null,
-  email: null, email_lower: null, email_verified: false, pass_day: 0, pass_date: null, topup_at: null, mission_date: null, missions: null, stars: 0, frame: null, profile_bg: null, feats: null, saper: null,
+  email: null, email_lower: null, email_verified: false, pass_day: 0, pass_date: null, topup_at: null, mission_date: null, missions: null, stars: 0, frame: null, profile_bg: null, feats: null, saper: null, saper_best0: null, saper_best1: null, saper_best2: null,
 };
 /** the first player number ("ID gracza"); every new account gets the next one */
 const FIRST_PLAYER_NO = 10001;
@@ -54,6 +54,8 @@ function fileStore(file) {
     async playersBelow(balance) { return clone(db.players.filter((p) => p.balance < balance)); },
     async top(order, limit) { return clone([...db.players].sort((a, b) => b[order] - a[order]).slice(0, limit)); },
     async countAbove(order, value) { return db.players.filter((p) => p[order] > value).length; },
+    async topAsc(order, limit) { return clone(db.players.filter((p) => p[order] > 0).sort((a, b) => a[order] - b[order]).slice(0, limit)); },
+    async countBelow(order, value) { return db.players.filter((p) => p[order] > 0 && p[order] < value).length; },
     async photosOf(ids, withData) { return db.photos.filter((r) => ids.includes(r.player_id)).map((r) => (withData ? { player_id: r.player_id, data: r.data } : { player_id: r.player_id })); },
     async createSession(playerId) {
       const token = crypto.randomBytes(24).toString('hex');
@@ -123,6 +125,8 @@ function supabaseStore(url, key, fetchImpl = fetch) {
     async playersBelow(balance) { return req('GET', 'players', `balance=lt.${Number(balance)}`); },
     async top(order, limit) { return req('GET', 'players', `order=${order}.desc&limit=${limit}`); },
     async countAbove(order, value) { return (await req('GET', 'players', `select=id&${order}=gt.${Number(value)}`)).length; },
+    async topAsc(order, limit) { return req('GET', 'players', `${order}=gt.0&order=${order}.asc&limit=${limit}`); },
+    async countBelow(order, value) { return (await req('GET', 'players', `select=id&${order}=gt.0&${order}=lt.${Number(value)}`)).length; },
     async photosOf(ids, withData) {
       if (!ids.length) return [];
       return req('GET', 'photos', `select=player_id${withData ? ',data' : ''}&player_id=in.(${ids.map(enc).join(',')})`);

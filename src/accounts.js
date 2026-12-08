@@ -228,21 +228,28 @@ class Accounts {
   /** Minesweeper: which levels already paid today. */
   saperState(p) {
     const s = p.saper && p.saper.day === this.today() ? p.saper : { day: this.today(), done: [] };
-    return { done: s.done, rewards: SAPER_REWARDS };
+    return { done: s.done, rewards: SAPER_REWARDS, best: [p.saper_best0 || 0, p.saper_best1 || 0, p.saper_best2 || 0] };
   }
 
-  /** A won game of minesweeper: the first one of the day on each level pays a few chips. */
-  saperWin(id, level) {
+  /**
+   * A won game of minesweeper: the first one of the day on each level pays a few chips.
+   * timeMs (only from a game played on the server) goes to the ranking when it is the player's best on that level.
+   */
+  saperWin(id, level, timeMs = 0) {
     return this.locked(id, async () => {
       const p = await this.store.player(id);
       if (!p) return { error: 'Brak konta.' };
       const lv = Number(level);
       if (!Number.isInteger(lv) || lv < 0 || lv >= SAPER_REWARDS.length) return { error: 'Nie ma takiego poziomu.' };
       const st = this.saperState(p);
-      if (st.done.includes(lv)) return { amount: 0, level: lv };
-      const amount = SAPER_REWARDS[lv];
-      await this.store.updatePlayer(id, { balance: p.balance + amount, saper: { day: this.today(), done: [...st.done, lv] } });
-      return { amount, level: lv };
+      const upd = {};
+      const col = `saper_best${lv}`;
+      const record = timeMs > 0 && (!p[col] || timeMs < p[col]);
+      if (record) upd[col] = Math.round(timeMs);
+      const amount = st.done.includes(lv) ? 0 : SAPER_REWARDS[lv];
+      if (amount) Object.assign(upd, { balance: p.balance + amount, saper: { day: this.today(), done: [...st.done, lv] } });
+      if (Object.keys(upd).length) await this.store.updatePlayer(id, upd);
+      return { amount, level: lv, record, best: record ? Math.round(timeMs) : (p[col] || 0) };
     });
   }
 
@@ -478,24 +485,29 @@ class Accounts {
    * friendsOnly: just me and my friends, placed among ourselves. Photos are sent separately on request.
    */
   async leaderboard(kind, meId, friendsOnly = false) {
-    const order = kind === 'winnings' ? 'total_won' : kind === 'tournaments' ? 'tournaments_won' : 'rating';
+    // minesweeper: the best time on a level – the shortest first, only those who have won there
+    const saper = /^saper[0-2]$/.test(kind);
+    const order = saper ? `saper_best${kind.slice(5)}` : kind === 'winnings' ? 'total_won' : kind === 'tournaments' ? 'tournaments_won' : 'rating';
     let rows;
     if (friendsOnly && meId) {
       const links = (await this.store.friendLinks(meId)).filter((l) => l.status === 'accepted');
       const ids = [...new Set(links.map((l) => (l.from_id === meId ? l.to_id : l.from_id)).concat(meId))];
-      rows = (await this.store.players(ids)).sort((a, b) => (b[order] || 0) - (a[order] || 0));
-    } else rows = await this.store.top(order, LEADERBOARD_MAX);
+      rows = await this.store.players(ids);
+      rows = saper ? rows.filter((r) => r[order] > 0).sort((a, b) => a[order] - b[order]) : rows.sort((a, b) => (b[order] || 0) - (a[order] || 0));
+    } else rows = saper ? await this.store.topAsc(order, LEADERBOARD_MAX) : await this.store.top(order, LEADERBOARD_MAX);
     const withPhoto = new Set((await this.store.photosOf(rows.map((r) => r.id).concat(meId ? [meId] : []), false).catch(() => [])).map((r) => r.player_id));
     const row = (p, place) => ({
       place, id: p.id, nick: p.nick, avatar: p.avatar, rating: p.rating, level: levelFor(p.rating),
       totalWon: p.total_won, handsWon: p.hands_won, handsPlayed: p.hands_played,
       tournamentsWon: p.tournaments_won, beersOwed: 0, hasPhoto: withPhoto.has(p.id),
+      ...(saper ? { saperMs: p[order] || 0 } : {}),
     });
     const out = rows.map((p, i) => row(p, i + 1));
     let mine = null;
     if (meId && !rows.some((r) => r.id === meId)) {
       const me = await this.store.player(meId);
-      if (me) mine = row(me, (await this.store.countAbove(order, me[order])) + 1);
+      if (me && saper) { if (me[order] > 0) mine = row(me, (await this.store.countBelow(order, me[order])) + 1); }
+      else if (me) mine = row(me, (await this.store.countAbove(order, me[order])) + 1);
     }
     return { rows: out, mine };
   }

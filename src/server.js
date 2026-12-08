@@ -10,6 +10,7 @@ const store = createStore();
 const mailer = require('./mail').createMailer();
 console.log(`E-maile z kodami: ${mailer.enabled ? 'włączone (' + mailer.provider + ')' : 'wyłączone (brak BREVO_API_KEY / RESEND_API_KEY + MAIL_FROM)'}`);
 const accounts = new Accounts(store, mailer);
+const saper = require('./saper');
 console.log(`Baza danych: ${store.kind === 'supabase' ? 'Supabase' : 'plik ' + (process.env.DB_FILE || 'data/db.json')}`);
 accounts.refundInPlay().then((n) => { if (n) console.log(`Zwrócono środki ${n} graczom po poprzednim wyłączeniu serwera.`); })
   .catch((e) => console.error('refundInPlay', e.message));
@@ -208,7 +209,7 @@ console.log(`Powiadomienia push: ${push.enabled ? 'włączone (Firebase)' : 'wy�
 
 const ACCOUNT_MSGS = new Set(['register', 'login', 'auth', 'logout', 'verifyCode', 'resetRequest', 'resetConfirm', 'setEmail', 'passClaim', 'profile', 'setAvatar', 'topUp', 'leaderboard', 'photos',
   'debts', 'debtPaid', 'debtConfirm', 'botBuyIn', 'botCashOut', 'botHand',
-  'friends', 'friendAdd', 'friendAccept', 'friendRemove', 'invite', 'pushToken', 'setPhoto', 'playerInfo', 'slotSpin', 'adminPlayers', 'missionClaim', 'setCosmetics', 'saperWin']);
+  'friends', 'friendAdd', 'friendAccept', 'friendRemove', 'invite', 'pushToken', 'setPhoto', 'playerInfo', 'slotSpin', 'adminPlayers', 'missionClaim', 'setCosmetics', 'saperWin', 'saperStart', 'saperOpen']);
 
 /** Puts a photo on a seated player and shows it to everybody at that table. */
 function showPhoto(table, p, data) {
@@ -335,11 +336,29 @@ async function handleAccount(ws, msg) {
       send(ws, { t: 'passClaimed', amount: r.amount, day: r.day });
       return sendProfile(ws);
     }
-    case 'saperWin': {
+    case 'saperWin': {   // phones up to 1.34: the board was played on the phone – the daily reward only, no time for the ranking
       const r = await accounts.saperWin(id, msg.level);
       if (r.error) return send(ws, { t: 'error', msg: r.error });
       send(ws, { t: 'saperWon', level: r.level, amount: r.amount });
       return sendProfile(ws);
+    }
+    case 'saperStart': {
+      const g = saper.start(id, msg.level);
+      if (!g) return send(ws, { t: 'error', msg: 'Nie ma takiego poziomu.' });
+      return send(ws, { t: 'saperGame', game: g.id, level: g.level });
+    }
+    case 'saperOpen': {
+      const g = saper.current(id, String(msg.game || ''));
+      if (!g) return send(ws, { t: 'saperMove', game: String(msg.game || ''), gone: true });
+      const r = g.openCells(Array.isArray(msg.cells) ? msg.cells.map(Number) : []);
+      const out = { t: 'saperMove', game: g.id, ...r };
+      if (r.won) {
+        const w = await accounts.saperWin(id, g.level, r.timeMs);
+        Object.assign(out, { amount: w.amount || 0, record: !!w.record, best: w.best || 0 });
+        send(ws, out);
+        return sendProfile(ws);
+      }
+      return send(ws, out);
     }
     case 'setAvatar': await accounts.setAvatar(id, msg.avatar); return sendProfile(ws);
     case 'setPhoto': {
@@ -388,7 +407,7 @@ async function handleAccount(ws, msg) {
       return sendProfile(ws);
     }
     case 'leaderboard': {
-      const kind = ['rating', 'winnings', 'tournaments'].includes(msg.kind) ? msg.kind : 'rating';
+      const kind = ['rating', 'winnings', 'tournaments', 'saper0', 'saper1', 'saper2'].includes(msg.kind) ? msg.kind : 'rating';
       const lb = await accounts.leaderboard(kind, id, msg.scope === 'friends');
       return send(ws, { t: 'leaderboard', kind, scope: msg.scope === 'friends' ? 'friends' : 'all', rows: lb.rows, mine: lb.mine });
     }
