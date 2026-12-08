@@ -8,6 +8,9 @@ const DAILY_BONUS = 10000;
 const CARD_RE = /^[2-9TJQKA][shdc]$/;
 /** Validates 5-7 cards (e.g. ["Ah","Kh",...]) and returns { packed, name, cards } of the best five. */
 const missions = require('./missions');
+const LEADERBOARD_MAX = 500;
+/** Minesweeper: chips for the first win of the day on each level (easy, medium, hard), in 1/100 */
+const SAPER_REWARDS = [1000, 2000, 4000];
 function bestOf(cards) {
   if (!Array.isArray(cards) || cards.length < 5 || cards.length > 7 || !cards.every((c) => CARD_RE.test(c)) || new Set(cards).size !== cards.length) return null;
   const b = evalBest(cards);
@@ -222,6 +225,27 @@ class Accounts {
     });
   }
 
+  /** Minesweeper: which levels already paid today. */
+  saperState(p) {
+    const s = p.saper && p.saper.day === this.today() ? p.saper : { day: this.today(), done: [] };
+    return { done: s.done, rewards: SAPER_REWARDS };
+  }
+
+  /** A won game of minesweeper: the first one of the day on each level pays a few chips. */
+  saperWin(id, level) {
+    return this.locked(id, async () => {
+      const p = await this.store.player(id);
+      if (!p) return { error: 'Brak konta.' };
+      const lv = Number(level);
+      if (!Number.isInteger(lv) || lv < 0 || lv >= SAPER_REWARDS.length) return { error: 'Nie ma takiego poziomu.' };
+      const st = this.saperState(p);
+      if (st.done.includes(lv)) return { amount: 0, level: lv };
+      const amount = SAPER_REWARDS[lv];
+      await this.store.updatePlayer(id, { balance: p.balance + amount, saper: { day: this.today(), done: [...st.done, lv] } });
+      return { amount, level: lv };
+    });
+  }
+
   async resume(token) {
     const id = await this.store.sessionPlayer(String(token || ''));
     if (!id) return { error: 'Sesja wygasła – zaloguj się ponownie.' };
@@ -248,6 +272,7 @@ class Accounts {
       pass: this.passState(p),
       missions: this.missionState(p), stars: p.stars || 0, frame: p.frame || null, bg: p.profile_bg || null,
       extras: missions.extras(p.stars || 0, p.feats),
+      saper: this.saperState(p),
     };
   }
 
@@ -448,10 +473,18 @@ class Accounts {
   }
 
   // ------------------------------------------------------------ leaderboard
-  /** Top 50 (+ my own row with my real place when I am further down). Photos are sent separately on request. */
-  async leaderboard(kind, meId) {
+  /**
+   * Every player on the server, best first (up to LEADERBOARD_MAX; + my own row with my real place when I am further down).
+   * friendsOnly: just me and my friends, placed among ourselves. Photos are sent separately on request.
+   */
+  async leaderboard(kind, meId, friendsOnly = false) {
     const order = kind === 'winnings' ? 'total_won' : kind === 'tournaments' ? 'tournaments_won' : 'rating';
-    const rows = await this.store.top(order, 50);
+    let rows;
+    if (friendsOnly && meId) {
+      const links = (await this.store.friendLinks(meId)).filter((l) => l.status === 'accepted');
+      const ids = [...new Set(links.map((l) => (l.from_id === meId ? l.to_id : l.from_id)).concat(meId))];
+      rows = (await this.store.players(ids)).sort((a, b) => (b[order] || 0) - (a[order] || 0));
+    } else rows = await this.store.top(order, LEADERBOARD_MAX);
     const withPhoto = new Set((await this.store.photosOf(rows.map((r) => r.id).concat(meId ? [meId] : []), false).catch(() => [])).map((r) => r.player_id));
     const row = (p, place) => ({
       place, id: p.id, nick: p.nick, avatar: p.avatar, rating: p.rating, level: levelFor(p.rating),

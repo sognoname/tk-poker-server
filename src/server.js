@@ -208,7 +208,7 @@ console.log(`Powiadomienia push: ${push.enabled ? 'włączone (Firebase)' : 'wy�
 
 const ACCOUNT_MSGS = new Set(['register', 'login', 'auth', 'logout', 'verifyCode', 'resetRequest', 'resetConfirm', 'setEmail', 'passClaim', 'profile', 'setAvatar', 'topUp', 'leaderboard', 'photos',
   'debts', 'debtPaid', 'debtConfirm', 'botBuyIn', 'botCashOut', 'botHand',
-  'friends', 'friendAdd', 'friendAccept', 'friendRemove', 'invite', 'pushToken', 'setPhoto', 'playerInfo', 'slotSpin', 'adminPlayers', 'missionClaim', 'setCosmetics']);
+  'friends', 'friendAdd', 'friendAccept', 'friendRemove', 'invite', 'pushToken', 'setPhoto', 'playerInfo', 'slotSpin', 'adminPlayers', 'missionClaim', 'setCosmetics', 'saperWin']);
 
 /** Puts a photo on a seated player and shows it to everybody at that table. */
 function showPhoto(table, p, data) {
@@ -335,6 +335,12 @@ async function handleAccount(ws, msg) {
       send(ws, { t: 'passClaimed', amount: r.amount, day: r.day });
       return sendProfile(ws);
     }
+    case 'saperWin': {
+      const r = await accounts.saperWin(id, msg.level);
+      if (r.error) return send(ws, { t: 'error', msg: r.error });
+      send(ws, { t: 'saperWon', level: r.level, amount: r.amount });
+      return sendProfile(ws);
+    }
     case 'setAvatar': await accounts.setAvatar(id, msg.avatar); return sendProfile(ws);
     case 'setPhoto': {
       const r = await accounts.setPhoto(id, String(msg.data || ''));
@@ -383,8 +389,8 @@ async function handleAccount(ws, msg) {
     }
     case 'leaderboard': {
       const kind = ['rating', 'winnings', 'tournaments'].includes(msg.kind) ? msg.kind : 'rating';
-      const lb = await accounts.leaderboard(kind, id);
-      return send(ws, { t: 'leaderboard', kind, rows: lb.rows, mine: lb.mine });
+      const lb = await accounts.leaderboard(kind, id, msg.scope === 'friends');
+      return send(ws, { t: 'leaderboard', kind, scope: msg.scope === 'friends' ? 'friends' : 'all', rows: lb.rows, mine: lb.mine });
     }
     case 'photos': {
       return send(ws, { t: 'photos', items: await accounts.photos(msg.ids) });
