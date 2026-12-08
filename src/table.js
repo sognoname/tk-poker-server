@@ -454,6 +454,7 @@ class Table {
   }
 
   startHand() {
+    if (this.isHandRunning()) return; // a second start in the queue (a player sat down while this hand was being set up)
     if (this.paused) { this.waitingStart = true; return; }
     // clean up leavers / long disconnected
     for (const p of this.players()) {
@@ -491,6 +492,8 @@ class Table {
     const elig = this.eligible();
     if (elig.length < 2) { this.phase = 'waiting'; this.changed(); return; }
 
+    // seating computer players above may have queued another start: this hand is the start
+    clearTimeout(this.flowTimer); this.flowTimer = null;
     this.handNo += 1;
     this.lastResult = null;
     this.revealed = false;
