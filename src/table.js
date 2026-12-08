@@ -579,7 +579,10 @@ class Table {
     if (p.preAction || p.sittingOut) {
       const pa = p.sittingOut ? { type: 'checkFold' } : p.preAction;
       p.preAction = null;
+      // while the chosen answer waits its moment the phone is told, so it shows that choice and not the full set of buttons
+      p.autoAct = pa.type;
       setTimeout(() => {
+        p.autoAct = null;
         if (this.toAct !== seat) return;
         const toCall = this.currentBet - this.hs[seat].bet;
         if (pa.type === 'checkFold') this.act(seat, toCall === 0 ? 'check' : 'fold');
@@ -993,7 +996,7 @@ class Table {
         seat: me.seat, myTurn, toCall, canCheck: toCall === 0,
         canRaise: !!(h && h.canRaise && maxTo > this.currentBet),
         minRaiseTo: minTo, maxRaiseTo: maxTo, betNow: h ? h.bet : 0,
-        preAction: me.preAction, sittingOut: me.sittingOut,
+        preAction: me.preAction, auto: (this.toAct === me.seat && me.autoAct) || null, sittingOut: me.sittingOut,
         canRebuy: !this.tour && me.stack === 0 && !(h && h.inHand && !h.folded && this.isHandRunning()),
         handName: h && h.inHand && this.board.length >= 3 ? bestHand([...h.cards, ...this.board]).name : null,
       };
