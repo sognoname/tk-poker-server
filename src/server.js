@@ -71,6 +71,8 @@ function createTable(settings, fixedCode = null) {
   t.onHandResult = (table, entries) => {
     accounts.recordHand(entries.filter((e) => e.id))
       .then(() => refreshSeats(table))
+      // mission progress moved during the hand: the players see it at once
+      .then(() => { for (const e of entries) if (e.id && online.has(e.id)) for (const ws of online.get(e.id)) sendProfile(ws).catch(() => {}); })
       .catch((e) => console.error('recordHand', e.message));
     // keep "in play" equal to the chips on the table (refunded after a crash)
     if (!table.tour) for (const p of table.players()) if (p.accountId) store.updatePlayer(p.accountId, { in_play: p.stack }).catch(() => {});
@@ -95,7 +97,7 @@ async function refreshSeats(table) {
   const beers = await store.openDebtCounts(ids);
   for (const p of table.players()) {
     const a = rows.find((x) => x.id === p.accountId);
-    if (a) { p.level = levelFor(a.rating); p.beers = beers[a.id] || 0; p.bestCat = (a.best_hand_score || 0) >> 20; }
+    if (a) { p.level = levelFor(a.rating); p.beers = beers[a.id] || 0; p.bestCat = (a.best_hand_score || 0) >> 20; p.frame = a.frame || null; }
   }
   table.changed();
 }
@@ -206,7 +208,7 @@ console.log(`Powiadomienia push: ${push.enabled ? 'włączone (Firebase)' : 'wy�
 
 const ACCOUNT_MSGS = new Set(['register', 'login', 'auth', 'logout', 'verifyCode', 'resetRequest', 'resetConfirm', 'setEmail', 'passClaim', 'profile', 'setAvatar', 'topUp', 'leaderboard', 'photos',
   'debts', 'debtPaid', 'debtConfirm', 'botBuyIn', 'botCashOut', 'botHand',
-  'friends', 'friendAdd', 'friendAccept', 'friendRemove', 'invite', 'pushToken', 'setPhoto', 'playerInfo', 'slotSpin', 'adminPlayers']);
+  'friends', 'friendAdd', 'friendAccept', 'friendRemove', 'invite', 'pushToken', 'setPhoto', 'playerInfo', 'slotSpin', 'adminPlayers', 'missionClaim', 'setCosmetics']);
 
 /** Puts a photo on a seated player and shows it to everybody at that table. */
 function showPhoto(table, p, data) {
@@ -342,6 +344,7 @@ async function handleAccount(ws, msg) {
     case 'slotSpin': {
       const r = await accounts.slotSpin(id, Number(msg.bet), msg.lines === undefined ? 1 : Number(msg.lines));
       if (r.error) return send(ws, { t: 'slot', error: r.error });
+      await accounts.missionEvent(id, { spin: 1, slotWin: (r.win || 0) > 0 }).catch(() => {});
       send(ws, { t: 'slot', ...r });
       return sendProfile(ws);
     }
@@ -349,6 +352,18 @@ async function handleAccount(ws, msg) {
       const info = await accounts.playerInfo(id, String(msg.id || ''));
       if (info) { const pr = presence(info.id); info.online = pr.online; }
       return send(ws, { t: 'playerInfo', info });
+    }
+    case 'missionClaim': {
+      const r = await accounts.missionClaim(id, String(msg.id || ''));
+      if (r.error) return send(ws, { t: 'error', msg: r.error });
+      send(ws, { t: 'missionClaimed', id: String(msg.id), chips: r.chips, stars: r.stars, unlocked: r.unlocked });
+      return sendProfile(ws);
+    }
+    case 'setCosmetics': {
+      const r = await accounts.setCosmetics(id, msg.frame === undefined ? undefined : (msg.frame || null), msg.bg === undefined ? undefined : (msg.bg || null));
+      if (r.error) return send(ws, { t: 'error', msg: r.error });
+      await refreshAccountSeats(id);
+      return sendProfile(ws);
     }
     case 'adminPlayers': {
       // the owner's list of everybody who registered (newest first) – nobody else may ask for it

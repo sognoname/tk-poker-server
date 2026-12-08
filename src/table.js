@@ -132,6 +132,7 @@ class Table {
       accountId: account ? account.id : null,
       level: account ? levelFor(account.rating) : null,
       bestCat: account ? account.bestCat || 0 : 0, // best hand ever (7 kareta, 8 poker, 9 królewski) → reward frame
+      frame: account ? account.frame || null : null, // photo frame won in the missions
       beers: account ? account.beersOwed || 0 : 0,
       bought: this.tour ? 0 : this.settings.startStack, // money taken from the account for this seat
       busted: false,
@@ -900,6 +901,7 @@ class Table {
         id: p.accountId || null, seat: i,
         won: winners.has(i),
         involved: showdown.has(i) || h.total >= bb * 4,
+        showdown: showdown.has(i), bb,
         pot: winners.has(i) ? p.stack - h.startStack + h.total : 0,
         best: (this.lastResult.hands || []).find((x) => x.seat === i)?.best || null,
         bust: !this.tour && p.stack === 0,
@@ -974,7 +976,7 @@ class Table {
         hasCards: inHand && !h.folded,
         cards: (me && p.id === me.id && inHand) || show ? h.cards : null,
         timeBank: p.timeBank, isBot: !!p.isBot, photo: p.photoId || null, accountId: p.accountId || null,
-        level: p.level, bestCat: p.bestCat || 0, beers: p.beers || 0, busted: !!p.busted,
+        level: p.level, bestCat: p.bestCat || 0, frame: p.frame || null, beers: p.beers || 0, busted: !!p.busted,
       };
     });
     let my = null;

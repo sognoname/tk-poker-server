@@ -7,6 +7,7 @@ const DAILY_LIMIT = 10000; // 100 zł
 const DAILY_BONUS = 10000;
 const CARD_RE = /^[2-9TJQKA][shdc]$/;
 /** Validates 5-7 cards (e.g. ["Ah","Kh",...]) and returns { packed, name, cards } of the best five. */
+const missions = require('./missions');
 function bestOf(cards) {
   if (!Array.isArray(cards) || cards.length < 5 || cards.length > 7 || !cards.every((c) => CARD_RE.test(c)) || new Set(cards).size !== cards.length) return null;
   const b = evalBest(cards);
@@ -245,7 +246,72 @@ class Accounts {
       bestCat: (p.best_hand_score || 0) >> 20, slots: Accounts.slotStats(p),
       playerNo: p.player_no || null, admin: Accounts.isAdmin(p), topUp: Accounts.topUpState(p), email: p.email || null, emailVerified: !!p.email_verified, mailOn: !!this.mailer,
       pass: this.passState(p),
+      missions: this.missionState(p), stars: p.stars || 0, frame: p.frame || null, bg: p.profile_bg || null,
     };
+  }
+
+  // ------------------------------------------------------------ daily missions & profile extras
+  missionState(p) {
+    const day = this.today();
+    // time left to midnight in Warsaw: the moment the next day's string starts
+    let ms = 0;
+    for (let lo = 0, hi = 86400000; hi - lo > 1000;) { const mid = (lo + hi) >> 1; if (warsawDay(new Date(Date.now() + mid)) === day) lo = mid; else hi = mid; ms = hi; }
+    return { day, resetInMs: ms, list: missions.view(missions.current(p, day)) };
+  }
+
+  /** Something happened that missions count (a hand played, a spin…): ev as in missions.gain. Returns true when progress moved. */
+  missionEvent(id, ev) {
+    return this.locked(id, async () => {
+      const p = await this.store.player(id);
+      if (!p) return false;
+      const day = this.today();
+      const list = missions.apply(missions.current(p, day), ev);
+      if (!list) return false;
+      await this.store.updatePlayer(id, { mission_date: day, missions: list });
+      return true;
+    });
+  }
+
+  missionClaim(id, missionId) {
+    return this.locked(id, async () => {
+      const p = await this.store.player(id);
+      if (!p) return { error: 'Brak konta.' };
+      const day = this.today();
+      const list = missions.current(p, day);
+      const m = list.find((x) => x.id === missionId);
+      if (!m) return { error: 'Nie ma takiej misji.' };
+      if (m.claimed) return { error: 'Nagroda za tę misję jest już odebrana.' };
+      if (m.progress < m.target) return { error: 'Ta misja nie jest jeszcze wykonana.' };
+      const r = missions.REWARD[m.tier];
+      const before = p.stars || 0; const after = before + r.stars;
+      await this.store.updatePlayer(id, {
+        balance: p.balance + r.chips, stars: after, mission_date: day,
+        missions: list.map((x) => (x.id === missionId ? { ...x, claimed: true } : x)),
+      });
+      // extras that this claim has just unlocked
+      const fresh = [...missions.FRAMES, ...missions.BACKGROUNDS].filter((c) => c.stars > before && c.stars <= after).map((c) => c.id);
+      return { chips: r.chips, stars: r.stars, unlocked: fresh };
+    });
+  }
+
+  /** Wear a photo frame / profile background (null = none). Only what the player's stars have unlocked. */
+  setCosmetics(id, frame, bg) {
+    return this.locked(id, async () => {
+      const p = await this.store.player(id);
+      if (!p) return { error: 'Brak konta.' };
+      const stars = p.stars || 0;
+      const upd = {};
+      if (frame !== undefined) {
+        if (frame !== null && !missions.unlocked(missions.FRAMES, stars).includes(frame)) return { error: 'Ta ramka nie jest jeszcze odblokowana.' };
+        upd.frame = frame;
+      }
+      if (bg !== undefined) {
+        if (bg !== null && !missions.unlocked(missions.BACKGROUNDS, stars).includes(bg)) return { error: 'To tło nie jest jeszcze odblokowane.' };
+        upd.profile_bg = bg;
+      }
+      await this.store.updatePlayer(id, upd);
+      return { ok: true };
+    });
   }
 
   /** one-armed bandit totals shown next to the poker stats (grosze) */
@@ -337,6 +403,13 @@ class Accounts {
         if (best && best.packed > (p.best_hand_score || 0)) Object.assign(upd, { best_hand_score: best.packed, best_hand: best.name, best_hand_cards: best.cards.join(' ') });
         await this.store.updatePlayer(h.id, upd);
       });
+      // daily missions (real tables only – hands reported by the phone from an offline game do not count)
+      if (h.seat !== undefined) {
+        await this.missionEvent(h.id, {
+          play: 1, win: !!h.won, showdown: !!h.showdown, cat: h.best ? ((bestOf(h.best) || {}).packed || 0) >> 20 : -1,
+          potBB: h.bb ? h.pot / h.bb : 0,
+        }).catch(() => {});
+      }
     }
   }
 
@@ -499,6 +572,7 @@ class Accounts {
       handsPlayed: p.hands_played, handsWon: p.hands_won, totalWon: p.total_won, biggestPot: p.biggest_pot,
       tournamentsPlayed: p.tournaments_played, tournamentsWon: p.tournaments_won, since: p.created_at || null,
       bestCat: (p.best_hand_score || 0) >> 20,
+      stars: p.stars || 0, frame: p.frame || null, bg: p.profile_bg || null,
       losses: p.losses || 0, bestHand: p.best_hand || null, bestHandCards: p.best_hand_cards ? p.best_hand_cards.split(' ') : [],
       slots: Accounts.slotStats(p),
       photo: await this.photo(id), friend,

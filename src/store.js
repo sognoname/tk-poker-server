@@ -14,7 +14,7 @@ const PLAYER_DEFAULTS = {
   tournaments_played: 0, tournaments_won: 0, in_play: 0, avatar: 0,
   losses: 0, best_hand_score: 0, best_hand: null, best_hand_cards: null, daily_bonus_day: null,
   slot_spins: 0, slot_wins: 0, slot_staked: 0, slot_paid: 0, slot_best: 0, last_seen: null,
-  email: null, email_lower: null, email_verified: false, pass_day: 0, pass_date: null, topup_at: null,
+  email: null, email_lower: null, email_verified: false, pass_day: 0, pass_date: null, topup_at: null, mission_date: null, missions: null, stars: 0, frame: null, profile_bg: null,
 };
 /** the first player number ("ID gracza"); every new account gets the next one */
 const FIRST_PLAYER_NO = 10001;
