@@ -265,6 +265,7 @@ function presence(accountId) {
   return { online: online.has(accountId), room: t ? t.id : null, sb: t ? t.settings.smallBlind : 0, bb: t ? t.settings.bigBlind : 0 };
 }
 function pushTo(accountId, msg) { for (const s of online.get(accountId) || []) send(s, msg); }
+accounts.onUnlock = (id) => pushTo(id, { t: 'toast', msg: 'Nowy dodatek do profilu odblokowany! Zajrzyj do Misji 🎁' });
 async function pushFriends(accountId) {
   if (!online.has(accountId)) return;
   const f = await accounts.friends(accountId, presence);

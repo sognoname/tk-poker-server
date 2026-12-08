@@ -6,25 +6,57 @@ const crypto = require('crypto');
 /** kind → what counts; target = how many times; min = extra condition (big pot in big blinds) */
 const POOL = {
   easy: [
-    { kind: 'play', target: 10 }, { kind: 'win', target: 1 }, { kind: 'showdown', target: 2 }, { kind: 'spin', target: 5 },
+    { kind: 'play', target: 30 }, { kind: 'win', target: 6 }, { kind: 'showdown', target: 8 }, { kind: 'spin', target: 25 },
   ],
   medium: [
-    { kind: 'play', target: 25 }, { kind: 'win', target: 4 }, { kind: 'winShow', target: 2 }, { kind: 'twoPair', target: 2 }, { kind: 'slotWin', target: 3 },
+    { kind: 'play', target: 60 }, { kind: 'win', target: 14 }, { kind: 'winShow', target: 7 }, { kind: 'twoPair', target: 6 },
+    { kind: 'slotWin', target: 12 }, { kind: 'allInWin', target: 2 },
   ],
   hard: [
-    { kind: 'win', target: 8 }, { kind: 'bigPot', target: 1, min: 30 }, { kind: 'straight', target: 1 }, { kind: 'play', target: 50 }, { kind: 'winShow', target: 5 },
+    { kind: 'win', target: 25 }, { kind: 'bigPot', target: 2, min: 50 }, { kind: 'straight', target: 3 }, { kind: 'flush', target: 1 },
+    { kind: 'play', target: 100 }, { kind: 'winShow', target: 12 }, { kind: 'allInWin', target: 4 },
   ],
 };
 const TIERS = ['easy', 'medium', 'hard'];
 const REWARD = { easy: { chips: 3000, stars: 1 }, medium: { chips: 6000, stars: 2 }, hard: { chips: 10000, stars: 3 } }; // chips in 1/100
 
-/** Profile extras and the number of stars that unlocks each (for good). */
+/**
+ * Profile extras. Each needs stars from the missions AND a feat at the tables, counted for good from the first hand
+ * after the missions came in: feat = which counter, need = how many.
+ * Counters: hands, wins, showWins (won at the showdown), allInWins, flush / full / quads / sf (won with at least that hand), pot100 (won a pot of 100 big blinds).
+ */
 const FRAMES = [
-  { id: 'f_emerald', stars: 6 }, { id: 'f_fire', stars: 15 }, { id: 'f_neon', stars: 28 }, { id: 'f_rainbow', stars: 45 }, { id: 'f_royal', stars: 66 },
+  { id: 'f_emerald', stars: 10, feat: 'wins', need: 50 }, { id: 'f_fire', stars: 25, feat: 'allInWins', need: 10 },
+  { id: 'f_neon', stars: 45, feat: 'full', need: 5 }, { id: 'f_rainbow', stars: 70, feat: 'quads', need: 1 },
+  { id: 'f_royal', stars: 100, feat: 'sf', need: 1 },
 ];
 const BACKGROUNDS = [
-  { id: 'b_navy', stars: 3 }, { id: 'b_ruby', stars: 10 }, { id: 'b_aurora', stars: 21 }, { id: 'b_gold', stars: 36 }, { id: 'b_galaxy', stars: 55 },
+  { id: 'b_navy', stars: 5, feat: 'hands', need: 100 }, { id: 'b_ruby', stars: 18, feat: 'showWins', need: 25 },
+  { id: 'b_aurora', stars: 35, feat: 'flush', need: 3 }, { id: 'b_gold', stars: 55, feat: 'pot100', need: 1 },
+  { id: 'b_galaxy', stars: 85, feat: 'allInWins', need: 25 },
 ];
+
+/** What a hand adds to the lifetime counters (null = nothing). ev as in gain(). */
+function featGain(ev) {
+  if (!ev.play) return null;
+  const g = { hands: 1 };
+  if (ev.win) {
+    g.wins = 1;
+    if (ev.showdown) g.showWins = 1;
+    if (ev.allIn && ev.showdown) g.allInWins = 1;
+    if (ev.cat >= 5) g.flush = 1;
+    if (ev.cat >= 6) g.full = 1;
+    if (ev.cat >= 7) g.quads = 1;
+    if (ev.cat >= 8) g.sf = 1;
+    if ((ev.potBB || 0) >= 100) g.pot100 = 1;
+  }
+  return g;
+}
+function addFeats(feats, g) {
+  const out = { ...(feats || {}) };
+  for (const k of Object.keys(g)) out[k] = (out[k] || 0) + g[k];
+  return out;
+}
 
 /** Today's three missions of a player – always the same for the same player and day. */
 function daily(playerId, day) {
@@ -42,7 +74,7 @@ function current(p, day) {
 }
 
 /**
- * What an event adds to each kind. ev = { play, win, showdown, cat (hand category 0..9, only when shown), potBB, spin, slotWin }
+ * What an event adds to each kind. ev = { play, win, showdown, allIn, cat (hand category 0..9, only when shown), potBB, spin, slotWin }
  */
 function gain(m, ev) {
   switch (m.kind) {
@@ -52,6 +84,8 @@ function gain(m, ev) {
     case 'winShow': return ev.win && ev.showdown ? 1 : 0;
     case 'twoPair': return ev.win && ev.cat >= 2 ? 1 : 0;
     case 'straight': return ev.win && ev.cat >= 4 ? 1 : 0;
+    case 'flush': return ev.win && ev.cat >= 5 ? 1 : 0;
+    case 'allInWin': return ev.win && ev.allIn && ev.showdown ? 1 : 0;
     case 'bigPot': return ev.win && (ev.potBB || 0) >= (m.min || 0) ? 1 : 0;
     case 'spin': return ev.spin || 0;
     case 'slotWin': return ev.slotWin ? 1 : 0;
@@ -76,6 +110,11 @@ function view(list) {
   return list.map((m) => ({ ...m, done: m.progress >= m.target, chips: REWARD[m.tier].chips, stars: REWARD[m.tier].stars }));
 }
 
-const unlocked = (list, stars) => list.filter((c) => stars >= c.stars).map((c) => c.id);
+const open = (c, stars, feats) => stars >= c.stars && ((feats || {})[c.feat] || 0) >= c.need;
+const unlocked = (list, stars, feats) => list.filter((c) => open(c, stars, feats)).map((c) => c.id);
+/** Every extra with what it needs and how far the player is – for the phone. */
+const extras = (stars, feats) => [...FRAMES, ...BACKGROUNDS].map((c) => ({
+  id: c.id, stars: c.stars, feat: c.feat, need: c.need, have: Math.min(c.need, (feats || {})[c.feat] || 0), open: open(c, stars, feats),
+}));
 
-module.exports = { daily, current, apply, view, REWARD, FRAMES, BACKGROUNDS, unlocked };
+module.exports = { daily, current, apply, view, REWARD, FRAMES, BACKGROUNDS, unlocked, extras, featGain, addFeats };

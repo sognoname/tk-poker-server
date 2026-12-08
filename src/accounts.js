@@ -247,6 +247,7 @@ class Accounts {
       playerNo: p.player_no || null, admin: Accounts.isAdmin(p), topUp: Accounts.topUpState(p), email: p.email || null, emailVerified: !!p.email_verified, mailOn: !!this.mailer,
       pass: this.passState(p),
       missions: this.missionState(p), stars: p.stars || 0, frame: p.frame || null, bg: p.profile_bg || null,
+      extras: missions.extras(p.stars || 0, p.feats),
     };
   }
 
@@ -266,8 +267,19 @@ class Accounts {
       if (!p) return false;
       const day = this.today();
       const list = missions.apply(missions.current(p, day), ev);
-      if (!list) return false;
-      await this.store.updatePlayer(id, { mission_date: day, missions: list });
+      const g = missions.featGain(ev);
+      if (!list && !g) return false;
+      const upd = {};
+      if (list) Object.assign(upd, { mission_date: day, missions: list });
+      if (g) {
+        // lifetime feats: an extra may open right now
+        const all = [...missions.FRAMES, ...missions.BACKGROUNDS];
+        const before = missions.unlocked(all, p.stars || 0, p.feats);
+        upd.feats = missions.addFeats(p.feats, g);
+        const fresh = missions.unlocked(all, p.stars || 0, upd.feats).filter((x) => !before.includes(x));
+        if (fresh.length && this.onUnlock) setImmediate(() => this.onUnlock(id, fresh));
+      }
+      await this.store.updatePlayer(id, upd);
       return true;
     });
   }
@@ -289,7 +301,9 @@ class Accounts {
         missions: list.map((x) => (x.id === missionId ? { ...x, claimed: true } : x)),
       });
       // extras that this claim has just unlocked
-      const fresh = [...missions.FRAMES, ...missions.BACKGROUNDS].filter((c) => c.stars > before && c.stars <= after).map((c) => c.id);
+      const all = [...missions.FRAMES, ...missions.BACKGROUNDS];
+      const had = missions.unlocked(all, before, p.feats);
+      const fresh = missions.unlocked(all, after, p.feats).filter((x) => !had.includes(x));
       return { chips: r.chips, stars: r.stars, unlocked: fresh };
     });
   }
@@ -302,11 +316,11 @@ class Accounts {
       const stars = p.stars || 0;
       const upd = {};
       if (frame !== undefined) {
-        if (frame !== null && !missions.unlocked(missions.FRAMES, stars).includes(frame)) return { error: 'Ta ramka nie jest jeszcze odblokowana.' };
+        if (frame !== null && !missions.unlocked(missions.FRAMES, stars, p.feats).includes(frame)) return { error: 'Ta ramka nie jest jeszcze odblokowana.' };
         upd.frame = frame;
       }
       if (bg !== undefined) {
-        if (bg !== null && !missions.unlocked(missions.BACKGROUNDS, stars).includes(bg)) return { error: 'To tło nie jest jeszcze odblokowane.' };
+        if (bg !== null && !missions.unlocked(missions.BACKGROUNDS, stars, p.feats).includes(bg)) return { error: 'To tło nie jest jeszcze odblokowane.' };
         upd.profile_bg = bg;
       }
       await this.store.updatePlayer(id, upd);
@@ -406,7 +420,7 @@ class Accounts {
       // daily missions (real tables only – hands reported by the phone from an offline game do not count)
       if (h.seat !== undefined) {
         await this.missionEvent(h.id, {
-          play: 1, win: !!h.won, showdown: !!h.showdown, cat: h.best ? ((bestOf(h.best) || {}).packed || 0) >> 20 : -1,
+          play: 1, win: !!h.won, showdown: !!h.showdown, allIn: !!h.allIn, cat: h.best ? ((bestOf(h.best) || {}).packed || 0) >> 20 : -1,
           potBB: h.bb ? h.pot / h.bb : 0,
         }).catch(() => {});
       }

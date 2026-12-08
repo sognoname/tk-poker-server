@@ -904,7 +904,7 @@ class Table {
         id: p.accountId || null, seat: i,
         won: winners.has(i),
         involved: showdown.has(i) || h.total >= bb * 4,
-        showdown: showdown.has(i), bb,
+        showdown: showdown.has(i), bb, allIn: !!h.allIn,
         pot: winners.has(i) ? p.stack - h.startStack + h.total : 0,
         best: (this.lastResult.hands || []).find((x) => x.seat === i)?.best || null,
         bust: !this.tour && p.stack === 0,
