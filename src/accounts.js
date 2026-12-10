@@ -11,6 +11,8 @@ const missions = require('./missions');
 const LEADERBOARD_MAX = 500;
 /** Minesweeper: chips for the first win of the day on each level (easy, medium, hard), in 1/100 */
 const SAPER_REWARDS = [1000, 2000, 4000];
+/** Pinball: once a day a game of at least `threshold` points pays `reward` chips (1/100); scores above `max` are not believed */
+const PINBALL = { threshold: 5000000, reward: 3000, max: 2000000000 };
 function bestOf(cards) {
   if (!Array.isArray(cards) || cards.length < 5 || cards.length > 7 || !cards.every((c) => CARD_RE.test(c)) || new Set(cards).size !== cards.length) return null;
   const b = evalBest(cards);
@@ -225,6 +227,27 @@ class Accounts {
     });
   }
 
+  pinballState(p) {
+    return { best: p.pinball_best || 0, rewardDone: p.pinball_day === this.today(), threshold: PINBALL.threshold, reward: PINBALL.reward };
+  }
+
+  /** A finished game of pinball (played on the phone): the best score goes to the ranking, a good game pays once a day. */
+  pinballEnd(id, score) {
+    return this.locked(id, async () => {
+      const p = await this.store.player(id);
+      if (!p) return { error: 'Brak konta.' };
+      const sc = Math.floor(Number(score));
+      if (!Number.isFinite(sc) || sc < 0 || sc > PINBALL.max) return { error: 'Nieprawidłowy wynik.' };
+      const upd = {};
+      const record = sc > (p.pinball_best || 0);
+      if (record) upd.pinball_best = sc;
+      const amount = sc >= PINBALL.threshold && p.pinball_day !== this.today() ? PINBALL.reward : 0;
+      if (amount) Object.assign(upd, { balance: p.balance + amount, pinball_day: this.today() });
+      if (Object.keys(upd).length) await this.store.updatePlayer(id, upd);
+      return { score: sc, record, best: Math.max(sc, p.pinball_best || 0), amount };
+    });
+  }
+
   /** Minesweeper: which levels already paid today. */
   saperState(p) {
     const s = p.saper && p.saper.day === this.today() ? p.saper : { day: this.today(), done: [] };
@@ -279,7 +302,7 @@ class Accounts {
       pass: this.passState(p),
       missions: this.missionState(p), stars: p.stars || 0, frame: p.frame || null, bg: p.profile_bg || null,
       extras: missions.extras(p.stars || 0, p.feats),
-      saper: this.saperState(p),
+      saper: this.saperState(p), pinball: this.pinballState(p),
     };
   }
 
@@ -487,7 +510,8 @@ class Accounts {
   async leaderboard(kind, meId, friendsOnly = false) {
     // minesweeper: the best time on a level – the shortest first, only those who have won there
     const saper = /^saper[0-2]$/.test(kind);
-    const order = saper ? `saper_best${kind.slice(5)}` : kind === 'winnings' ? 'total_won' : kind === 'tournaments' ? 'tournaments_won' : 'rating';
+    const pinball = kind === 'pinball';   // the best score, only those who have played
+    const order = saper ? `saper_best${kind.slice(5)}` : pinball ? 'pinball_best' : kind === 'winnings' ? 'total_won' : kind === 'tournaments' ? 'tournaments_won' : 'rating';
     let rows;
     if (friendsOnly && meId) {
       const links = (await this.store.friendLinks(meId)).filter((l) => l.status === 'accepted');
@@ -495,18 +519,20 @@ class Accounts {
       rows = await this.store.players(ids);
       rows = saper ? rows.filter((r) => r[order] > 0).sort((a, b) => a[order] - b[order]) : rows.sort((a, b) => (b[order] || 0) - (a[order] || 0));
     } else rows = saper ? await this.store.topAsc(order, LEADERBOARD_MAX) : await this.store.top(order, LEADERBOARD_MAX);
+    if (pinball) rows = rows.filter((r) => r.pinball_best > 0);
     const withPhoto = new Set((await this.store.photosOf(rows.map((r) => r.id).concat(meId ? [meId] : []), false).catch(() => [])).map((r) => r.player_id));
     const row = (p, place) => ({
       place, id: p.id, nick: p.nick, avatar: p.avatar, rating: p.rating, level: levelFor(p.rating),
       totalWon: p.total_won, handsWon: p.hands_won, handsPlayed: p.hands_played,
       tournamentsWon: p.tournaments_won, beersOwed: 0, hasPhoto: withPhoto.has(p.id),
-      ...(saper ? { saperMs: p[order] || 0 } : {}),
+      ...(saper ? { saperMs: p[order] || 0 } : {}), ...(pinball ? { pinballScore: p.pinball_best || 0 } : {}),
     });
     const out = rows.map((p, i) => row(p, i + 1));
     let mine = null;
     if (meId && !rows.some((r) => r.id === meId)) {
       const me = await this.store.player(meId);
       if (me && saper) { if (me[order] > 0) mine = row(me, (await this.store.countBelow(order, me[order])) + 1); }
+      else if (me && pinball) { if (me.pinball_best > 0) mine = row(me, (await this.store.countAbove(order, me[order])) + 1); }
       else if (me) mine = row(me, (await this.store.countAbove(order, me[order])) + 1);
     }
     return { rows: out, mine };

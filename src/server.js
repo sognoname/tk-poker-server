@@ -209,7 +209,7 @@ console.log(`Powiadomienia push: ${push.enabled ? 'włączone (Firebase)' : 'wy�
 
 const ACCOUNT_MSGS = new Set(['register', 'login', 'auth', 'logout', 'verifyCode', 'resetRequest', 'resetConfirm', 'setEmail', 'passClaim', 'profile', 'setAvatar', 'topUp', 'leaderboard', 'photos',
   'debts', 'debtPaid', 'debtConfirm', 'botBuyIn', 'botCashOut', 'botHand',
-  'friends', 'friendAdd', 'friendAccept', 'friendRemove', 'invite', 'pushToken', 'setPhoto', 'playerInfo', 'slotSpin', 'adminPlayers', 'missionClaim', 'setCosmetics', 'saperWin', 'saperStart', 'saperOpen']);
+  'friends', 'friendAdd', 'friendAccept', 'friendRemove', 'invite', 'pushToken', 'setPhoto', 'playerInfo', 'slotSpin', 'adminPlayers', 'missionClaim', 'setCosmetics', 'saperWin', 'saperStart', 'saperOpen', 'pinballEnd']);
 
 /** Puts a photo on a seated player and shows it to everybody at that table. */
 function showPhoto(table, p, data) {
@@ -342,6 +342,12 @@ async function handleAccount(ws, msg) {
       send(ws, { t: 'saperWon', level: r.level, amount: r.amount });
       return sendProfile(ws);
     }
+    case 'pinballEnd': {
+      const r = await accounts.pinballEnd(id, msg.score);
+      if (r.error) return send(ws, { t: 'error', msg: r.error });
+      send(ws, { t: 'pinballDone', ...r });
+      return sendProfile(ws);
+    }
     case 'saperStart': {
       const g = saper.start(id, msg.level);
       if (!g) return send(ws, { t: 'error', msg: 'Nie ma takiego poziomu.' });
@@ -407,7 +413,7 @@ async function handleAccount(ws, msg) {
       return sendProfile(ws);
     }
     case 'leaderboard': {
-      const kind = ['rating', 'winnings', 'tournaments', 'saper0', 'saper1', 'saper2'].includes(msg.kind) ? msg.kind : 'rating';
+      const kind = ['rating', 'winnings', 'tournaments', 'saper0', 'saper1', 'saper2', 'pinball'].includes(msg.kind) ? msg.kind : 'rating';
       const lb = await accounts.leaderboard(kind, id, msg.scope === 'friends');
       return send(ws, { t: 'leaderboard', kind, scope: msg.scope === 'friends' ? 'friends' : 'all', rows: lb.rows, mine: lb.mine });
     }
@@ -475,7 +481,7 @@ async function handleAccount(ws, msg) {
       const inv = {
         t: 'invite', fromId: id, from: ws.nick, room: t.id,
         item: t.tour ? t.tour.item : null, started: !!(t.tour && t.started),
-        sb: t.settings.smallBlind, bb: t.settings.bigBlind, players: t.players().length,
+        sb: t.settings.smallBlind, bb: t.settings.bigBlind, players: t.players().filter((p) => !p.leaving).length,
       };
       if (online.has(friendId)) { pushTo(friendId, inv); return send(ws, { t: 'toast', msg: 'Zaproszenie wysłane ✉️' }); }
       // app closed → notification on the phone; tapping it opens the game at this table
