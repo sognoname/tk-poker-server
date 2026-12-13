@@ -13,7 +13,7 @@ const TOUR_LEVELS = [[10, 20], [15, 30], [25, 50], [50, 100], [75, 150], [100, 2
   [400, 800], [600, 1200], [1000, 2000], [1500, 3000], [2500, 5000], [5000, 10000]];
 const TOUR_STACK = 1500;
 // 950–1049 pkt = poziom 5 (start: 1000), każde kolejne 100 pkt = poziom wyżej/niżej
-const levelFor = (rating) => Math.max(1, Math.floor((rating - 950) / 100) + 5);
+const levelFor = (account) => require('./xp').levelFor(account && account.xp);
 // cash games with rising stakes: blinds = base × this, one step every N hands
 const BLIND_STEPS = [1, 2, 3, 4, 6, 8, 10, 15, 20, 30, 40, 60, 80, 100];
 const PAUSE_VOTE_MS = 30_000;          // time to agree on a break
@@ -130,7 +130,7 @@ class Table {
       rebuys: 0,
       disconnectedAt: 0,
       accountId: account ? account.id : null,
-      level: account ? levelFor(account.rating) : null,
+      level: account ? levelFor(account) : null,
       bestCat: account ? account.bestCat || 0 : 0, // best hand ever (7 kareta, 8 poker, 9 królewski) → reward frame
       frame: account ? account.frame || null : null, // photo frame won in the missions
       beers: account ? account.beersOwed || 0 : 0,

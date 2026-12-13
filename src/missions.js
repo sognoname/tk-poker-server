@@ -112,9 +112,8 @@ function view(list) {
 
 const open = (c, stars, feats) => stars >= c.stars && ((feats || {})[c.feat] || 0) >= c.need;
 const unlocked = (list, stars, feats) => list.filter((c) => open(c, stars, feats)).map((c) => c.id);
-/** Every extra with what it needs and how far the player is – for the phone. */
-const extras = (stars, feats) => [...FRAMES, ...BACKGROUNDS].map((c) => ({
-  id: c.id, stars: c.stars, feat: c.feat, need: c.need, have: Math.min(c.need, (feats || {})[c.feat] || 0), open: open(c, stars, feats),
-}));
+/** Every extra with its price in gems (`stars`) and whether the player owns it – for the phone. Extras are bought, nothing else is needed. */
+const extras = (owned) => [...FRAMES, ...BACKGROUNDS].map((c) => ({ id: c.id, stars: c.stars, feat: '', need: 0, have: 0, open: (owned || []).includes(c.id) }));
+const price = (id) => { const c = [...FRAMES, ...BACKGROUNDS].find((x) => x.id === id); return c ? c.stars : null; };
 
-module.exports = { daily, current, apply, view, REWARD, FRAMES, BACKGROUNDS, unlocked, extras, featGain, addFeats };
+module.exports = { daily, current, apply, view, REWARD, FRAMES, BACKGROUNDS, unlocked, extras, price, featGain, addFeats };

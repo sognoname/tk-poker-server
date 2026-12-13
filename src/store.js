@@ -14,14 +14,14 @@ const PLAYER_DEFAULTS = {
   tournaments_played: 0, tournaments_won: 0, in_play: 0, avatar: 0,
   losses: 0, best_hand_score: 0, best_hand: null, best_hand_cards: null, daily_bonus_day: null,
   slot_spins: 0, slot_wins: 0, slot_staked: 0, slot_paid: 0, slot_best: 0, last_seen: null,
-  email: null, email_lower: null, email_verified: false, pass_day: 0, pass_date: null, topup_at: null, mission_date: null, missions: null, stars: 0, frame: null, profile_bg: null, feats: null, saper: null, saper_best0: null, saper_best1: null, saper_best2: null, pinball_best: 0, pinball_day: null,
+  email: null, email_lower: null, email_verified: false, pass_day: 0, pass_date: null, topup_at: null, mission_date: null, missions: null, stars: 0, frame: null, profile_bg: null, feats: null, saper: null, saper_best0: null, saper_best1: null, saper_best2: null, pinball_best: 0, pinball_day: null, xp: 0, owned: [],
 };
 /** the first player number ("ID gracza"); every new account gets the next one */
 const FIRST_PLAYER_NO = 10001;
 
 // ------------------------------------------------------------------ JSON file store
 function fileStore(file) {
-  let db = { players: [], sessions: [], debts: [], tournaments: [], friends: [], push_tokens: [], photos: [] };
+  let db = { players: [], sessions: [], debts: [], tournaments: [], friends: [], push_tokens: [], photos: [], messages: [] };
   try { db = Object.assign(db, JSON.parse(fs.readFileSync(file, 'utf8'))); } catch (_) { /* fresh */ }
   let timer = null;
   const save = () => {
@@ -94,6 +94,17 @@ function fileStore(file) {
       db.photos.push({ player_id: playerId, data, updated_at: new Date().toISOString() }); save();
     },
     async photo(playerId) { const x = db.photos.find((r) => r.player_id === playerId); return x ? x.data : null; },
+    // messages between friends (kept until read and long after: the other side may be offline)
+    async addMessage(row) {
+      const m = Object.assign({ id: String((db.messages.reduce((x, y) => Math.max(x, Number(y.id) || 0), 0)) + 1), read: false, created_at: new Date().toISOString() }, row);
+      db.messages.push(m); save(); return clone(m);
+    },
+    async conversation(a, b, limit) {
+      return clone(db.messages.filter((m) => (m.from_id === a && m.to_id === b) || (m.from_id === b && m.to_id === a)).slice(-limit));
+    },
+    async recentMessages(id, limit) { return clone(db.messages.filter((m) => m.from_id === id || m.to_id === id).slice(-limit).reverse()); },
+    async markRead(to, from) { let n = 0; for (const m of db.messages) if (m.to_id === to && m.from_id === from && !m.read) { m.read = true; n++; } if (n) save(); return n; },
+    async unreadCount(id) { return db.messages.filter((m) => m.to_id === id && !m.read).length; },
     flush() { clearTimeout(timer); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(db)); },
   };
 }
@@ -166,6 +177,18 @@ function supabaseStore(url, key, fetchImpl = fetch) {
       await req('POST', 'photos', '', { player_id: playerId, data });
     },
     async photo(playerId) { const r = one(await req('GET', 'photos', `select=data&player_id=eq.${enc(playerId)}&limit=1`)); return r ? r.data : null; },
+    async addMessage(row) { const m = one(await req('POST', 'messages', '', row)); if (m) m.id = String(m.id); return m; },
+    async conversation(a, b, limit) {
+      const x = enc(a), y = enc(b);
+      const rows = await req('GET', 'messages', `or=(and(from_id.eq.${x},to_id.eq.${y}),and(from_id.eq.${y},to_id.eq.${x}))&order=id.desc&limit=${Number(limit)}`);
+      return rows.reverse().map((m) => Object.assign(m, { id: String(m.id) }));
+    },
+    async recentMessages(id, limit) {
+      const x = enc(id);
+      return (await req('GET', 'messages', `or=(from_id.eq.${x},to_id.eq.${x})&order=id.desc&limit=${Number(limit)}`)).map((m) => Object.assign(m, { id: String(m.id) }));
+    },
+    async markRead(to, from) { return (await req('PATCH', 'messages', `to_id=eq.${enc(to)}&from_id=eq.${enc(from)}&read=eq.false`, { read: true })).length; },
+    async unreadCount(id) { return (await req('GET', 'messages', `select=id&to_id=eq.${enc(id)}&read=eq.false&limit=500`)).length; },
     flush() {},
   };
 }

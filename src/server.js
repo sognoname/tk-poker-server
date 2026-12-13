@@ -98,7 +98,7 @@ async function refreshSeats(table) {
   const beers = await store.openDebtCounts(ids);
   for (const p of table.players()) {
     const a = rows.find((x) => x.id === p.accountId);
-    if (a) { p.level = levelFor(a.rating); p.beers = beers[a.id] || 0; p.bestCat = (a.best_hand_score || 0) >> 20; p.frame = a.frame || null; }
+    if (a) { p.level = levelFor(a); p.beers = beers[a.id] || 0; p.bestCat = (a.best_hand_score || 0) >> 20; p.frame = a.frame || null; }
   }
   table.changed();
 }
@@ -209,7 +209,7 @@ console.log(`Powiadomienia push: ${push.enabled ? 'włączone (Firebase)' : 'wy�
 
 const ACCOUNT_MSGS = new Set(['register', 'login', 'auth', 'logout', 'verifyCode', 'resetRequest', 'resetConfirm', 'setEmail', 'passClaim', 'profile', 'setAvatar', 'topUp', 'leaderboard', 'photos',
   'debts', 'debtPaid', 'debtConfirm', 'botBuyIn', 'botCashOut', 'botHand',
-  'friends', 'friendAdd', 'friendAccept', 'friendRemove', 'invite', 'pushToken', 'setPhoto', 'playerInfo', 'slotSpin', 'adminPlayers', 'missionClaim', 'setCosmetics', 'saperWin', 'saperStart', 'saperOpen', 'pinballEnd']);
+  'friends', 'friendAdd', 'friendAccept', 'friendRemove', 'invite', 'pushToken', 'setPhoto', 'playerInfo', 'slotSpin', 'adminPlayers', 'missionClaim', 'setCosmetics', 'saperWin', 'saperStart', 'saperOpen', 'pinballEnd', 'buyExtra', 'dmSend', 'dmList', 'dmInbox', 'rouletteSpin']);
 
 /** Puts a photo on a seated player and shows it to everybody at that table. */
 function showPhoto(table, p, data) {
@@ -380,6 +380,11 @@ async function handleAccount(ws, msg) {
       send(ws, { t: 'slot', ...r });
       return sendProfile(ws);
     }
+    case 'rouletteSpin': {
+      const r = await accounts.rouletteSpin(id, msg.bets);
+      send(ws, { t: 'roulette', ...r });
+      return r.error ? undefined : sendProfile(ws);
+    }
     case 'playerInfo': {
       const info = await accounts.playerInfo(id, String(msg.id || ''));
       if (info) { const pr = presence(info.id); info.online = pr.online; }
@@ -395,6 +400,12 @@ async function handleAccount(ws, msg) {
       const r = await accounts.setCosmetics(id, msg.frame === undefined ? undefined : (msg.frame || null), msg.bg === undefined ? undefined : (msg.bg || null));
       if (r.error) return send(ws, { t: 'error', msg: r.error });
       await refreshAccountSeats(id);
+      return sendProfile(ws);
+    }
+    case 'buyExtra': {
+      const r = await accounts.buyExtra(id, msg.id);
+      if (r.error) return send(ws, { t: 'error', msg: r.error });
+      send(ws, { t: 'extraBought', ...r });
       return sendProfile(ws);
     }
     case 'adminPlayers': {
@@ -461,6 +472,26 @@ async function handleAccount(ws, msg) {
       if (!online.has(r.otherId)) push.send(r.otherId, 'Macie się w znajomych 🤝', `${ws.nick} przyjął Twoje zaproszenie`, { type: 'friend' });
       await pushFriends(r.otherId);
       return pushFriends(id);
+    }
+    // ---- messages between friends
+    case 'dmInbox': return send(ws, { t: 'dmInbox', ...(await accounts.inbox(id)) });
+    case 'dmList': {
+      const other = String(msg.with || '');
+      send(ws, { t: 'dmList', with: other, rows: await accounts.conversation(id, other) });
+      return send(ws, { t: 'dmInbox', ...(await accounts.inbox(id)) });
+    }
+    case 'dmSend': {
+      // at most one message a second and thirty a minute from one player
+      const now = Date.now(); ws.dmTimes = (ws.dmTimes || []).filter((x) => now - x < 60000);
+      if (ws.dmTimes.length >= 30 || (ws.dmTimes.length && now - ws.dmTimes[ws.dmTimes.length - 1] < 1000)) return send(ws, { t: 'error', msg: 'Za szybko – poczekaj chwilę z kolejną wiadomością.' });
+      const to = String(msg.to || '');
+      const r = await accounts.sendMessage(id, to, msg.text);
+      if (r.error) return send(ws, { t: 'error', msg: r.error });
+      ws.dmTimes.push(now);
+      pushTo(id, { t: 'dm', with: to, msg: r.msg });                                   // all my own devices
+      if (online.has(to)) pushTo(to, { t: 'dm', with: id, nick: ws.nick, msg: r.msg });
+      else push.send(to, `${ws.nick} pisze do Ciebie ✉️`, r.msg.text.slice(0, 140), { type: 'dm', from: id }).catch(() => {});
+      return;
     }
     case 'friendRemove': {
       const other = String(msg.id);

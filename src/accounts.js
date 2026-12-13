@@ -40,9 +40,11 @@ function checkPassword(pw, stored) {
 }
 
 // ---------------------------------------------------------------- rating → level
-/** Everyone starts at 1000 = level 5; +100 rating = +1 level, losing rating can drop a level. */
+/** Everyone starts at rating 1000. The rating orders the league; the level is a matter of experience (see xp.js). */
 // 950–1049 pkt = poziom 5 (start: 1000), każde kolejne 100 pkt = poziom wyżej/niżej
-const levelFor = (rating) => Math.max(1, Math.floor((rating - 950) / 100) + 5);
+const xp = require('./xp');
+/** the level comes from experience (XP), not from the rating */
+const levelFor = (p) => xp.levelFor(p && p.xp);
 const expected = (me, opp) => 1 / (1 + Math.pow(10, (opp - me) / 400));
 
 /** Rating change for one hand. Winning moves you up clearly, losing only nudges you down. */
@@ -238,7 +240,7 @@ class Accounts {
       if (!p) return { error: 'Brak konta.' };
       const sc = Math.floor(Number(score));
       if (!Number.isFinite(sc) || sc < 0 || sc > PINBALL.max) return { error: 'Nieprawidłowy wynik.' };
-      const upd = {};
+      const upd = { xp: (p.xp || 0) + xp.XP.pinball(sc) };
       const record = sc > (p.pinball_best || 0);
       if (record) upd.pinball_best = sc;
       const amount = sc >= PINBALL.threshold && p.pinball_day !== this.today() ? PINBALL.reward : 0;
@@ -265,7 +267,7 @@ class Accounts {
       const lv = Number(level);
       if (!Number.isInteger(lv) || lv < 0 || lv >= SAPER_REWARDS.length) return { error: 'Nie ma takiego poziomu.' };
       const st = this.saperState(p);
-      const upd = {};
+      const upd = { xp: (p.xp || 0) + xp.XP.saper[lv] };
       const col = `saper_best${lv}`;
       const record = timeMs > 0 && (!p[col] || timeMs < p[col]);
       if (record) upd[col] = Math.round(timeMs);
@@ -294,14 +296,15 @@ class Accounts {
     if (!p) return null;
     const debts = await this.store.openDebtCounts([id]);
     return {
-      id: p.id, nick: p.nick, avatar: p.avatar, balance: p.balance, inPlay: p.in_play, rating: p.rating, level: levelFor(p.rating),
+      id: p.id, nick: p.nick, avatar: p.avatar, balance: p.balance, inPlay: p.in_play, rating: p.rating, level: levelFor(p), dm: true, roulette: true,
       handsPlayed: p.hands_played, handsWon: p.hands_won, totalWon: p.total_won, biggestPot: p.biggest_pot,
       tournamentsPlayed: p.tournaments_played, tournamentsWon: p.tournaments_won, beersOwed: debts[id] || 0,
       bestCat: (p.best_hand_score || 0) >> 20, slots: Accounts.slotStats(p),
       playerNo: p.player_no || null, admin: Accounts.isAdmin(p), topUp: Accounts.topUpState(p), email: p.email || null, emailVerified: !!p.email_verified, mailOn: !!this.mailer,
       pass: this.passState(p),
+      xp: p.xp || 0, xpInto: xp.state(p.xp).into, xpSpan: xp.state(p.xp).span,
       missions: this.missionState(p), stars: p.stars || 0, frame: p.frame || null, bg: p.profile_bg || null,
-      extras: missions.extras(p.stars || 0, p.feats),
+      extras: missions.extras(this.owned(p)),
       saper: this.saperState(p), pinball: this.pinballState(p),
     };
   }
@@ -323,17 +326,12 @@ class Accounts {
       const day = this.today();
       const list = missions.apply(missions.current(p, day), ev);
       const g = missions.featGain(ev);
-      if (!list && !g) return false;
+      const gained = xp.forEvent(ev);
+      if (!list && !g && !gained) return false;
       const upd = {};
+      if (gained) upd.xp = (p.xp || 0) + gained;
       if (list) Object.assign(upd, { mission_date: day, missions: list });
-      if (g) {
-        // lifetime feats: an extra may open right now
-        const all = [...missions.FRAMES, ...missions.BACKGROUNDS];
-        const before = missions.unlocked(all, p.stars || 0, p.feats);
-        upd.feats = missions.addFeats(p.feats, g);
-        const fresh = missions.unlocked(all, p.stars || 0, upd.feats).filter((x) => !before.includes(x));
-        if (fresh.length && this.onUnlock) setImmediate(() => this.onUnlock(id, fresh));
-      }
+      if (g) upd.feats = missions.addFeats(p.feats, g);   // lifetime feats, for the statistics
       await this.store.updatePlayer(id, upd);
       return true;
     });
@@ -352,30 +350,50 @@ class Accounts {
       const r = missions.REWARD[m.tier];
       const before = p.stars || 0; const after = before + r.stars;
       await this.store.updatePlayer(id, {
-        balance: p.balance + r.chips, stars: after, mission_date: day,
+        balance: p.balance + r.chips, stars: after, mission_date: day, xp: (p.xp || 0) + xp.XP.mission[m.tier],
         missions: list.map((x) => (x.id === missionId ? { ...x, claimed: true } : x)),
       });
-      // extras that this claim has just unlocked
-      const all = [...missions.FRAMES, ...missions.BACKGROUNDS];
-      const had = missions.unlocked(all, before, p.feats);
-      const fresh = missions.unlocked(all, after, p.feats).filter((x) => !had.includes(x));
-      return { chips: r.chips, stars: r.stars, unlocked: fresh };
+      return { chips: r.chips, stars: r.stars, unlocked: [] };
     });
   }
 
-  /** Wear a photo frame / profile background (null = none). Only what the player's stars have unlocked. */
+  /**
+   * The extras a player owns. Accounts from before extras were sold (owned = null) keep what they had unlocked
+   * under the old rule (gems gathered and a feat at the tables), at no cost.
+   */
+  owned(p) {
+    if (Array.isArray(p.owned)) return p.owned;
+    return missions.unlocked([...missions.FRAMES, ...missions.BACKGROUNDS], p.stars || 0, p.feats);
+  }
+
+  /** Buy a photo frame / profile background for gems (the `stars` column). */
+  buyExtra(id, extraId) {
+    return this.locked(id, async () => {
+      const p = await this.store.player(id);
+      if (!p) return { error: 'Brak konta.' };
+      const cost = missions.price(String(extraId));
+      if (cost === null) return { error: 'Nie ma takiego dodatku.' };
+      const owned = this.owned(p);
+      if (owned.includes(extraId)) return { error: 'Ten dodatek już masz.' };
+      if ((p.stars || 0) < cost) return { error: `Za mało klejnotów: potrzeba ${cost}, masz ${p.stars || 0}.` };
+      await this.store.updatePlayer(id, { stars: (p.stars || 0) - cost, owned: [...owned, extraId] });
+      return { id: extraId, cost, stars: (p.stars || 0) - cost };
+    });
+  }
+
+  /** Wear a photo frame / profile background (null = none). Only what the player has bought. */
   setCosmetics(id, frame, bg) {
     return this.locked(id, async () => {
       const p = await this.store.player(id);
       if (!p) return { error: 'Brak konta.' };
-      const stars = p.stars || 0;
+      const owned = this.owned(p);
       const upd = {};
       if (frame !== undefined) {
-        if (frame !== null && !missions.unlocked(missions.FRAMES, stars, p.feats).includes(frame)) return { error: 'Ta ramka nie jest jeszcze odblokowana.' };
+        if (frame !== null && !owned.includes(frame)) return { error: 'Ta ramka nie jest jeszcze kupiona.' };
         upd.frame = frame;
       }
       if (bg !== undefined) {
-        if (bg !== null && !missions.unlocked(missions.BACKGROUNDS, stars, p.feats).includes(bg)) return { error: 'To tło nie jest jeszcze odblokowane.' };
+        if (bg !== null && !owned.includes(bg)) return { error: 'To tło nie jest jeszcze kupione.' };
         upd.profile_bg = bg;
       }
       await this.store.updatePlayer(id, upd);
@@ -493,6 +511,7 @@ class Accounts {
         await this.store.updatePlayer(pl.id, {
           rating: Math.max(100, p.rating + placeDelta(pl.place, n)),
           tournaments_played: p.tournaments_played + 1, tournaments_won: p.tournaments_won + (pl.place === 1 ? 1 : 0),
+          xp: (p.xp || 0) + xp.XP.tournament + (pl.place === 1 ? xp.XP.tournamentWin : 0),
         });
       });
       if (item && winner && winner.id && pl.id !== winner.id) {
@@ -522,7 +541,7 @@ class Accounts {
     if (pinball) rows = rows.filter((r) => r.pinball_best > 0);
     const withPhoto = new Set((await this.store.photosOf(rows.map((r) => r.id).concat(meId ? [meId] : []), false).catch(() => [])).map((r) => r.player_id));
     const row = (p, place) => ({
-      place, id: p.id, nick: p.nick, avatar: p.avatar, rating: p.rating, level: levelFor(p.rating),
+      place, id: p.id, nick: p.nick, avatar: p.avatar, rating: p.rating, level: levelFor(p),
       totalWon: p.total_won, handsWon: p.hands_won, handsPlayed: p.hands_played,
       tournamentsWon: p.tournaments_won, beersOwed: 0, hasPhoto: withPhoto.has(p.id),
       ...(saper ? { saperMs: p[order] || 0 } : {}), ...(pinball ? { pinballScore: p.pinball_best || 0 } : {}),
@@ -574,7 +593,7 @@ class Accounts {
       if (!p) return null;
       const pr = presence(p.id);
       return {
-        linkId: l.id, id: p.id, nick: p.nick, avatar: p.avatar, level: levelFor(p.rating), online: pr.online, room: pr.room,
+        linkId: l.id, id: p.id, nick: p.nick, avatar: p.avatar, level: levelFor(p), online: pr.online, room: pr.room,
         sb: pr.sb || 0, bb: pr.bb || 0, lastSeen: p.last_seen || null, hasPhoto: withPhoto.has(p.id),
       };
     };
@@ -634,6 +653,22 @@ class Accounts {
     });
   }
 
+  /** One spin of the roulette: the stakes leave the balance, the server draws the number, the winning bets come back with their prize. */
+  async rouletteSpin(id, list) {
+    const roulette = require('./roulette');
+    const c = roulette.clean(list);
+    if (c.error) return { error: c.error };
+    return this.locked(id, async () => {
+      const p = await this.store.player(id);
+      if (!p || p.balance < c.total) return { error: 'Za mało środków na koncie.' };
+      const n = roulette.spin();
+      const win = roulette.back(c.bets, n);
+      const balance = p.balance - c.total + win;
+      await this.store.updatePlayer(id, { balance, xp: (p.xp || 0) + xp.XP.roulette });
+      return { n, win, stake: c.total, balance };
+    });
+  }
+
   /** Profile photo (base64 JPEG) kept with the account, so every phone and every table sees it. */
   static validPhoto(data) { return typeof data === 'string' && data.length <= 70000 && data.startsWith('/9j/') && /^[A-Za-z0-9+/=]+$/.test(data); }
   async setPhoto(id, data) {
@@ -653,7 +688,7 @@ class Accounts {
       if (l) friend = l.status === 'accepted' ? 'yes' : 'pending';
     }
     return {
-      id: p.id, nick: p.nick, avatar: p.avatar, level: levelFor(p.rating), rating: p.rating,
+      id: p.id, nick: p.nick, avatar: p.avatar, level: levelFor(p), rating: p.rating,
       handsPlayed: p.hands_played, handsWon: p.hands_won, totalWon: p.total_won, biggestPot: p.biggest_pot,
       tournamentsPlayed: p.tournaments_played, tournamentsWon: p.tournaments_won, since: p.created_at || null,
       bestCat: (p.best_hand_score || 0) >> 20,
@@ -662,6 +697,40 @@ class Accounts {
       slots: Accounts.slotStats(p),
       photo: await this.photo(id), friend,
     };
+  }
+
+  // ---------------------------------------------------------------- messages between friends
+  /** A message to a friend; it waits in the database if the friend is not in the game. */
+  async sendMessage(from, to, text) {
+    const clean = String(text == null ? '' : text).replace(/\s+/g, ' ').trim().slice(0, 500);
+    if (!clean) return { error: 'Napisz coś, zanim wyślesz.' };
+    if (!to || to === from) return { error: 'Nie ma takiego znajomego.' };
+    if (!(await this.areFriends(from, to))) return { error: 'Pisać można tylko do znajomych.' };
+    const m = await this.store.addMessage({ from_id: from, to_id: to, text: clean });
+    return { msg: { id: String(m.id), from, to, text: clean, at: m.created_at } };
+  }
+
+  /** The last messages exchanged with one person, oldest first; reading them marks theirs as read. */
+  async conversation(id, other) {
+    const rows = await this.store.conversation(id, other, 80);
+    await this.store.markRead(id, other);
+    return rows.map((m) => ({ id: String(m.id), from: m.from_id, to: m.to_id, text: m.text, at: m.created_at }));
+  }
+
+  /** Everybody I have exchanged messages with: the last message of each and how many I have not read. */
+  async inbox(id) {
+    const rows = await this.store.recentMessages(id, 400);
+    const by = new Map();
+    for (const m of rows) {   // newest first
+      const other = m.from_id === id ? m.to_id : m.from_id;
+      let c = by.get(other);
+      if (!c) { c = { id: other, text: m.text, at: m.created_at, mine: m.from_id === id, unread: 0 }; by.set(other, c); }
+      if (m.to_id === id && !m.read) c.unread++;
+    }
+    const people = Object.fromEntries((await this.store.players([...by.keys()])).map((p) => [p.id, p]));
+    const withPhoto = new Set((await this.store.photosOf(Object.keys(people), false).catch(() => [])).map((r) => r.player_id));
+    const list = [...by.values()].filter((c) => people[c.id]).map((c) => Object.assign(c, { nick: people[c.id].nick, avatar: people[c.id].avatar, hasPhoto: withPhoto.has(c.id) }));
+    return { rows: list, unread: list.reduce((n, c) => n + c.unread, 0) };
   }
 
   async areFriends(a, b) {
